@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
-import {VIA_Operator} from "../src/VIA_Operator.sol";
+import {VIA_Operator, VIA_Operator__ZonaNoConfigurada} from "../src/VIA_Operator.sol";
 import {MockPaymentToken} from "./mocks/MockPaymentToken.sol";
 
 contract VIANetworkTest is Test {
@@ -102,6 +102,36 @@ contract VIANetworkTest is Test {
         vm.prank(busValidador);
         vm.expectRevert(); // El transferFrom de OpenZeppelin fallará por saldo/allowance insuficiente
         operator.collectFare(pasajeroPobre, 101, 1);
+    }
+
+    // TEST: Las 4 tarifas del corredor quedan configuradas en el constructor.
+    // Estos valores DEBEN coincidir con TARIFF_COP de firmware/lib/via_core/via_fare.cpp — es la
+    // tabla que el validador usa para mostrarle al pasajero cuanto se le va a cobrar antes de
+    // enviar la transaccion. Si se cambian aqui hay que cambiarlos alla (y al reves).
+    function test_ZonePrices_MatchFirmwareFareTable() public view {
+        assertEq(operator.getZonePrice(1), 1500e18, "tarifa 1: fraccion");
+        assertEq(operator.getZonePrice(2), 3000e18, "tarifa 2: 1 banda");
+        assertEq(operator.getZonePrice(3), 4000e18, "tarifa 3: 2 bandas (Chia -> Tabio)");
+        assertEq(operator.getZonePrice(4), 5000e18, "tarifa 4: 3 bandas");
+    }
+
+    // TEST: Cobrar una zona sin precio configurado revierte en vez de cobrar 0.
+    function test_CollectFare_RevertsOnUnconfiguredZone() public {
+        vm.prank(busValidador);
+        vm.expectRevert(VIA_Operator__ZonaNoConfigurada.selector);
+        operator.collectFare(pasajero, 101, 99);
+    }
+
+    // TEST: El tramo Chia -> Tabio (tarifa 3) cobra 4000 COPm al pasajero.
+    function test_CollectFare_ChiaTabioSegment() public {
+        uint256 balanceInicialPasajero = paymentToken.balanceOf(pasajero);
+        uint256 balanceInicialTesoreria = paymentToken.balanceOf(treasury);
+
+        vm.prank(busValidador);
+        operator.collectFare(pasajero, 101, 3); // zoneId 3 = 2 bandas = Chia -> Tabio
+
+        assertEq(paymentToken.balanceOf(pasajero), balanceInicialPasajero - 4000e18);
+        assertEq(paymentToken.balanceOf(treasury), balanceInicialTesoreria + 4000e18);
     }
 
     // TEST 5: Cambio de tarifas por el Admin

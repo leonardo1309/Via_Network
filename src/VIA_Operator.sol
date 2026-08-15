@@ -49,7 +49,9 @@ contract VIA_Operator is AccessControl, EIP712 {
     /// @dev Wallet de la empresa de transporte que recibe los pasajes cobrados.
     address private s_treasury;
 
-    /// @dev precio por zona (1 = Local, 2 = Regional), en la unidad minima del token de pago.
+    /// @dev Precio por zona tarifaria, en la unidad minima del token de pago.
+    /// @dev "Zona" aqui es una TARIFA (cuantas bandas recorrio el pasajero), no un lugar: el
+    /// validador determina el lugar por GPS y de ahi deriva este id. Ver firmware/lib/via_core/via_fare.h.
     mapping(uint256 zoneId => uint256 price) private s_zonePrices;
 
     /// @dev nonce por validador, para que un relayer no pueda reenviar (replay) la misma firma.
@@ -78,10 +80,17 @@ contract VIA_Operator is AccessControl, EIP712 {
         i_paymentToken = IERC20(_paymentToken);
         s_treasury = _treasury;
 
-        // Precios en la unidad minima del token (18 decimales para COPm/USDm) — 1500/5200 serian
-        // practicamente cero sin el factor 1e18.
-        s_zonePrices[1] = 1500e18; // Urbano
-        s_zonePrices[2] = 5200e18; // Chia-Bogota
+        // Precios en la unidad minima del token (18 decimales para COPm/USDm) — sin el factor 1e18
+        // estos numeros serian practicamente cero.
+        //
+        // La tarifa depende de cuantas "bandas" recorrio el pasajero entre el tap-in y el tap-out,
+        // siendo una banda el salto entre dos zonas consecutivas del corredor. Estos precios DEBEN
+        // coincidir con la tabla de firmware/lib/via_core/via_fare.cpp, que es la que le muestra al
+        // pasajero cuanto se le va a cobrar antes de enviar la transaccion.
+        s_zonePrices[1] = 1500e18; // fraccion  (tap-in y tap-out en la misma zona)
+        s_zonePrices[2] = 3000e18; // 1 banda   (p.ej. Portal Norte -> Chia)
+        s_zonePrices[3] = 4000e18; // 2 bandas  (p.ej. Chia -> Tabio)
+        s_zonePrices[4] = 5000e18; // 3 bandas  (p.ej. Portal Norte -> Tabio)
     }
 
     /// @notice El validador cobra el pasaje directamente, pagando su propio gas en CELO nativo.
