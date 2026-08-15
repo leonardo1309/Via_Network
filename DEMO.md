@@ -108,14 +108,37 @@ Cuando termine (~90 s, la mayor parte es TypeScript):
 npm --prefix frontend run start
 ```
 
-En otra terminal PowerShell:
+En otra terminal PowerShell, exponelo por HTTPS (MiniPay no acepta `localhost`).
+
+**cloudflared** — sin cuenta ni token, dos comandos:
 
 ```powershell
-npx ngrok http 3000
+winget install --id Cloudflare.cloudflared
 ```
 
+```powershell
+cloudflared tunnel --url http://localhost:3000
+```
+
+Te imprime una URL `https://…trycloudflare.com`.
+
+**ngrok** — alternativa, pero requiere registrarse y configurar un authtoken:
+
+```powershell
+choco install ngrok
+```
+
+(terminal como administrador; después `ngrok config add-authtoken <TOKEN>` con el token de
+`dashboard.ngrok.com`, y recién ahí `ngrok http 3000`)
+
+> `npx ngrok http 3000` **no funciona** si el paquete no descargó su binario: falla con
+> `"ngrok.exe" no se reconoce como un comando interno o externo`. Instalalo de verdad, no por npx.
+>
+> Ojo también con la pantalla de advertencia que ngrok gratis muestra en la primera visita: dentro
+> de un WebView no se puede saltar con la cabecera habitual. Cloudflare quick tunnels no la tiene.
+
 > Si `start` falla con `EADDRINUSE`, tenés algo más en el puerto 3000 — normalmente un `npm run dev`
-> olvidado. Usá otro puerto con `$env:PORT=3001` antes del `start`, y apuntá ngrok ahí.
+> olvidado. Usá otro puerto con `$env:PORT=3001` antes del `start`, y apuntá el túnel ahí.
 
 Abrí la URL HTTPS **dentro de MiniPay**: Settings → About → tocar "Version" 7 veces → Developer
 Settings → Load Test Page.
