@@ -143,28 +143,22 @@ constante fija en el `loop()`. Las dos opciones sobre la mesa:
 En el build simulado esto ya funciona contra una tabla de 3 tarjetas de prueba
 (`via_card_reader_sim.cpp`), que sirve como referencia de la forma que tiene que tener la respuesta.
 
-### 4. Registrar las tarifas on-chain — `src/VIA_Operator.sol`
+### 4. Tarifas on-chain — `src/VIA_Operator.sol`
 
-**Desincronización conocida.** El contrato desplegado sólo define:
+El constructor ya define las 4 tarifas que espera el firmware, y
+`test_ZonePrices_MatchFirmwareFareTable` las bloquea contra la tabla de `via_fare.cpp` para que no
+vuelvan a separarse:
 
 ```solidity
-s_zonePrices[1] = 1500e18; // Urbano
-s_zonePrices[2] = 5200e18; // Chia-Bogota
+s_zonePrices[1] = 1500e18; // fraccion
+s_zonePrices[2] = 3000e18; // 1 banda
+s_zonePrices[3] = 4000e18; // 2 bandas  (Chia -> Tabio)
+s_zonePrices[4] = 5000e18; // 3 bandas
 ```
 
-Contra lo que el firmware espera:
-
-| `zoneId` | Firmware espera | Contrato tiene |
-|---|---|---|
-| 1 | 1500 | 1500 ✅ |
-| 2 | 3000 | **5200** ❌ |
-| 3 | 4000 | **no existe** ❌ |
-| 4 | 5000 | **no existe** ❌ |
-
-Antes de cobrar tramos de verdad hay que llamar `setZonePrice()` para las 4 tarifas (o ajustar la
-tabla de `via_fare.cpp` a los precios reales del operador — el precio autoritativo es el on-chain,
-la tabla del firmware existe para mostrarle al pasajero cuánto se le va a cobrar antes de mandar la
-transacción).
+> **Un contrato ya desplegado no se actualiza solo.** El operador que esté vivo en Celo Sepolia
+> sigue con los precios que tenía al desplegarse; para alinearlo sin redesplegar hay que llamar
+> `setZonePrice()` una vez por tarifa. Ver [`DEMO.md`](../DEMO.md) en la raíz del repo.
 
 ### 5. Ajustar los puntos de referencia con GPS real
 
@@ -182,7 +176,7 @@ los centros como `VIA_ZONE_GEOFENCE_RADIUS_M`.
 | 1 | `firmware/platformio.ini` | Cambiar de env (1 línea) |
 | 2 | `lib/via_core/via_pins.h` | Verificar pines del GPS |
 | 3 | `lib/via_core/via_card_reader_real.cpp` | **Implementar `viaCardUidToWallet()`** |
-| 4 | `src/VIA_Operator.sol` | `setZonePrice()` para las tarifas 1–4 |
+| 4 | `src/VIA_Operator.sol` | Ya listo en el constructor; `setZonePrice()` si el contrato ya estaba desplegado |
 | 5 | `lib/via_core/via_zones.cpp` | Ajustar coordenadas con mediciones reales |
 
 Nada de esto toca `via_trip.cpp`, `via_fare.cpp`, `via_nmea.cpp` ni `via_zones.cpp` (salvo los
@@ -193,8 +187,10 @@ números del punto 5) — esos son los que la simulación ya dejó probados.
 ## Huecos conocidos
 
 - **`viaCardUidToWallet()` sin implementar en el build real** (punto 3 arriba).
-- **Tarifas 3 y 4 no existen on-chain** y la 2 tiene otro precio (punto 4 arriba).
 - **Pines del GPS sin verificar** contra hardware (punto 2 arriba).
+- **El simulador de escritorio no envía transacciones** (no tiene con qué firmar). En cada tap-out
+  imprime el `cast send` exacto que produce ese cobro on-chain, para pegarlo en la terminal. Para
+  que el ESP32 firme y envíe solo, usar el env `esp32dev-sim`.
 - **El cobro sigue siendo directo** (`collectFare`, el validador paga su propio gas en CELO nativo),
   no vía el relayer (`collectFareWithSig`). Sin cambios respecto de antes.
 - **Un solo validador por bus.** El modelo tap-in/tap-out asume que el mismo dispositivo ve las dos
