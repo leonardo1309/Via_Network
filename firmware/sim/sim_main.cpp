@@ -16,6 +16,7 @@
  * Ver firmware/SIMULATION.md para como compilarlo y que hay que cambiar al volver con el hardware.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "via_card_reader.h"
@@ -41,6 +42,32 @@ uint8_t g_currentZone = VIA_ZONE_UNKNOWN;
 
 /** @brief Total cobrado en la corrida, en pesos. */
 uint32_t g_totalCop = 0;
+
+// ---------------------------------------------------------------------------
+//  Datos para emitir el comando `cast send` de cada cobro
+// ---------------------------------------------------------------------------
+// El simulador NO envia transacciones: no tiene con que firmar (eso lo hace Web3E en el ESP32).
+// Lo que hace es imprimir, en cada tap-out, el comando `cast send` exacto que produce ese cobro
+// on-chain — para poder pegarlo en la terminal y ver el pasaje aparecer en la MiniApp sin tener
+// ningun hardware conectado. Se configuran con --operator / --account / --rpc.
+
+const char* g_operatorAddr = "<OPERATOR_ADDRESS>";
+const char* g_accountName = "via-deployer";
+const char* g_rpcUrl = "celo_sepolia";
+uint32_t g_busId = 101;
+
+/**
+ * @brief Imprime el comando `cast send` que ejecuta on-chain el cobro recien calculado.
+ * @param wallet Wallet del pasajero.
+ * @param tariffId Id de tarifa (el zoneId que espera el contrato).
+ */
+void printCastCommand(const char* wallet, uint8_t tariffId) {
+    printf("\n           --- Para cobrarlo de verdad, pega esto en la terminal (WSL): ---\n");
+    printf("           cast send %s \\\n", g_operatorAddr);
+    printf("             \"collectFare(address,uint256,uint256)\" \\\n");
+    printf("             %s %u %u \\\n", wallet, static_cast<unsigned>(g_busId), static_cast<unsigned>(tariffId));
+    printf("             --rpc-url %s --account %s\n", g_rpcUrl, g_accountName);
+}
 
 // ---------------------------------------------------------------------------
 //  Utilidades de presentacion
@@ -107,9 +134,11 @@ void printTripEvent(const TripEvent& ev) {
             printf("           TARIFA $%u COP   (tarifa on-chain zoneId=%u)\n",
                    static_cast<unsigned>(ev.fareCop),
                    static_cast<unsigned>(ev.tariffId));
-            printf("           -> aqui el firmware real llamaria collectFare(%s, busId, %u)\n",
+            printf("           -> el firmware real llamaria collectFare(%s, %u, %u)\n",
                    ev.wallet,
+                   static_cast<unsigned>(g_busId),
                    static_cast<unsigned>(ev.tariffId));
+            printCastCommand(ev.wallet, ev.tariffId);
             g_totalCop += ev.fareCop;
             break;
 
@@ -558,8 +587,47 @@ int runTests() {
 
 } // namespace
 
+/**
+ * @brief Ayuda de linea de comandos.
+ */
+void printUsage() {
+    printf("\nUso: via_sim.exe [opciones]\n\n");
+    printf("  --test                Corre la prueba de extremo a extremo y sale (0 = todo OK).\n");
+    printf("  --operator <0x...>    Direccion del VIA_Operator desplegado, para el comando cast.\n");
+    printf("  --account <nombre>    Keystore de Foundry que firma el cobro (def: via-deployer).\n");
+    printf("  --rpc <url|alias>     RPC o alias de foundry.toml (def: celo_sepolia).\n");
+    printf("  --bus <id>            Id del bus que reporta el cobro (def: 101).\n");
+    printf("  --help                Esta ayuda.\n\n");
+}
+
 int main(int argc, char** argv) {
-    if (argc > 1 && strcmp(argv[1], "--test") == 0) {
+    bool wantTests = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        const bool hasNext = (i + 1) < argc;
+
+        if (strcmp(arg, "--test") == 0) {
+            wantTests = true;
+        } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            printUsage();
+            return 0;
+        } else if (strcmp(arg, "--operator") == 0 && hasNext) {
+            g_operatorAddr = argv[++i];
+        } else if (strcmp(arg, "--account") == 0 && hasNext) {
+            g_accountName = argv[++i];
+        } else if (strcmp(arg, "--rpc") == 0 && hasNext) {
+            g_rpcUrl = argv[++i];
+        } else if (strcmp(arg, "--bus") == 0 && hasNext) {
+            g_busId = static_cast<uint32_t>(atoi(argv[++i]));
+        } else {
+            printf("Argumento no reconocido: %s\n", arg);
+            printUsage();
+            return 2;
+        }
+    }
+
+    if (wantTests) {
         return runTests();
     }
     return runInteractive();

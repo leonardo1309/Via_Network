@@ -31,7 +31,11 @@
 [CmdletBinding()]
 param(
     [switch]$Test,
-    [switch]$BuildOnly
+    [switch]$BuildOnly,
+    # Todo lo que no sea -Test/-BuildOnly se pasa tal cual al simulador, p.ej.
+    #   .\build_sim.ps1 -- --operator 0xABC... --account via-deployer
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$SimArgs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,10 +106,9 @@ Write-Host "OK -> $exePath" -ForegroundColor Green
 if ($BuildOnly) { return }
 
 Write-Host ""
-if ($Test) {
-    & $exePath --test
-    exit $LASTEXITCODE
-}
-else {
-    & $exePath
-}
+$runArgs = @()
+if ($Test) { $runArgs += '--test' }
+if ($SimArgs) { $runArgs += $SimArgs }
+
+& $exePath @runArgs
+if ($Test) { exit $LASTEXITCODE }
