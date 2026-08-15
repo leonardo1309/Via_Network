@@ -38,9 +38,11 @@ contract VIA_Operator is AccessControl, EIP712 {
     //////////////////////////////////////////////////////////////////////*/
     bytes32 public constant VALIDATOR_ROLE = keccak256("VALIDATOR_ROLE");
 
-    /// @dev keccak256("CollectFare(address user,uint256 busId,uint256 zoneId,uint256 nonce)")
-    bytes32 private constant COLLECT_FARE_TYPEHASH =
-        keccak256("CollectFare(address user,uint256 busId,uint256 zoneId,uint256 nonce)");
+    /// @dev keccak256 del tipo EIP-712 de un cobro. Si cambian los campos de collectFare hay que
+    /// cambiar esta cadena tambien, o las firmas del validador dejan de recuperar su direccion.
+    bytes32 private constant COLLECT_FARE_TYPEHASH = keccak256(
+        "CollectFare(address user,uint256 busId,uint256 zoneId,uint256 originZone,uint256 destinationZone,uint256 durationSeconds,uint256 nonce)"
+    );
 
     /// @dev Stablecoin de pago (COPm en mainnet; un stand-in como USDm mientras COPm no tenga
     /// despliegue v3 en la testnet que se use).
@@ -60,8 +62,28 @@ contract VIA_Operator is AccessControl, EIP712 {
     /*//////////////////////////////////////////////////////////////////////
                                     EVENTS
     //////////////////////////////////////////////////////////////////////*/
+    /**
+     * @notice Se emite en cada cobro, al bajarse el pasajero.
+     * @dev `originZone`/`destinationZone` son LUGARES del corredor y permiten reconstruir el
+     * trayecto ("Chia -> Tabio") en la app del pasajero; `zoneId` es la TARIFA que resulta de ese
+     * par. Se emiten los tres porque el precio se resuelve por tarifa, pero el recibo se lee por
+     * trayecto.
+     * @dev `durationSeconds` solo puede venir del validador: el tap-in nunca llega a la cadena (la
+     * unica transaccion del viaje es este cobro, al bajar), asi que si no se registra aqui el dato
+     * se pierde y no hay forma de reconstruirlo despues.
+     * @dev Deliberadamente NO se emiten coordenadas. Publicar la ubicacion precisa de una persona
+     * en un ledger inmutable y atada a su wallet seria un problema de privacidad; la zona es lo
+     * bastante gruesa para no serlo.
+     */
     event FarePaid(
-        address indexed user, uint256 amount, uint256 indexed busId, uint256 indexed zoneId, uint256 timestamp
+        address indexed user,
+        uint256 amount,
+        uint256 indexed busId,
+        uint256 indexed zoneId,
+        uint256 originZone,
+        uint256 destinationZone,
+        uint256 durationSeconds,
+        uint256 timestamp
     );
     event ValidatorDeactivated(address indexed busAddress, uint256 timestamp);
     event TreasuryUpdated(address indexed oldTreasury, address indexed newTreasury);
@@ -96,9 +118,19 @@ contract VIA_Operator is AccessControl, EIP712 {
     /// @notice El validador cobra el pasaje directamente, pagando su propio gas en CELO nativo.
     /// @param _user Wallet del pasajero a quien se le descuenta el pasaje.
     /// @param _busId Identificador del bus que realiza el cobro.
-    /// @param _zoneId Zona tarifaria del viaje.
-    function collectFare(address _user, uint256 _busId, uint256 _zoneId) external onlyRole(VALIDATOR_ROLE) {
-        _collectFare(_user, _busId, _zoneId);
+    /// @param _zoneId Tarifa del viaje; es la clave de precio, no un lugar.
+    /// @param _originZone Zona del corredor donde el pasajero hizo tap-in.
+    /// @param _destinationZone Zona donde hizo tap-out.
+    /// @param _durationSeconds Duracion del viaje en segundos, medida por el validador.
+    function collectFare(
+        address _user,
+        uint256 _busId,
+        uint256 _zoneId,
+        uint256 _originZone,
+        uint256 _destinationZone,
+        uint256 _durationSeconds
+    ) external onlyRole(VALIDATOR_ROLE) {
+        _collectFare(_user, _busId, _zoneId, _originZone, _destinationZone, _durationSeconds);
     }
 
     /**
@@ -107,18 +139,28 @@ contract VIA_Operator is AccessControl, EIP712 {
      * la autorizacion viene de la firma, no de quien envia la transaccion.
      * @param _user Wallet del pasajero a quien se le descuenta el pasaje.
      * @param _busId Identificador del bus que realiza el cobro.
-     * @param _zoneId Zona tarifaria del viaje.
+     * @param _zoneId Tarifa del viaje; es la clave de precio, no un lugar.
+     * @param _originZone Zona del corredor donde el pasajero hizo tap-in.
+     * @param _destinationZone Zona donde hizo tap-out.
+     * @param _durationSeconds Duracion del viaje en segundos, medida por el validador.
      * @param _nonce Nonce esperado del validador firmante (anti-replay).
-     * @param _signature Firma EIP-712 del validador sobre (user, busId, zoneId, nonce).
+     * @param _signature Firma EIP-712 del validador sobre todos los campos anteriores mas el nonce.
      */
     function collectFareWithSig(
         address _user,
         uint256 _busId,
         uint256 _zoneId,
+        uint256 _originZone,
+        uint256 _destinationZone,
+        uint256 _durationSeconds,
         uint256 _nonce,
         bytes calldata _signature
     ) external {
-        bytes32 structHash = keccak256(abi.encode(COLLECT_FARE_TYPEHASH, _user, _busId, _zoneId, _nonce));
+        bytes32 structHash = keccak256(
+            abi.encode(
+                COLLECT_FARE_TYPEHASH, _user, _busId, _zoneId, _originZone, _destinationZone, _durationSeconds, _nonce
+            )
+        );
         bytes32 digest = _hashTypedDataV4(structHash);
         address signer = ECDSA.recoverCalldata(digest, _signature);
 
@@ -126,7 +168,7 @@ contract VIA_Operator is AccessControl, EIP712 {
         if (_nonce != s_nonces[signer]) revert VIA_Operator__NonceInvalido();
         s_nonces[signer]++;
 
-        _collectFare(_user, _busId, _zoneId);
+        _collectFare(_user, _busId, _zoneId, _originZone, _destinationZone, _durationSeconds);
     }
 
     /// @notice Actualiza el precio de una zona tarifaria.
@@ -152,13 +194,23 @@ contract VIA_Operator is AccessControl, EIP712 {
 
     /// @dev Descuenta el pasaje: `transferFrom` directo pasajero -> tesoreria. El contrato nunca
     /// retiene el saldo, por lo que el pasajero debe haber aprobado previamente este contrato.
-    function _collectFare(address _user, uint256 _busId, uint256 _zoneId) private {
+    /// @dev Las zonas de origen/destino y la duracion no se validan contra el precio: el contrato
+    /// cobra por `_zoneId` y emite las otras tres como datos del recibo. Quien firma el cobro es un
+    /// validador autorizado, y es el que vio el tap — el modelo de confianza no cambia.
+    function _collectFare(
+        address _user,
+        uint256 _busId,
+        uint256 _zoneId,
+        uint256 _originZone,
+        uint256 _destinationZone,
+        uint256 _durationSeconds
+    ) private {
         uint256 price = s_zonePrices[_zoneId];
         if (price == 0) revert VIA_Operator__ZonaNoConfigurada();
 
         i_paymentToken.safeTransferFrom(_user, s_treasury, price);
 
-        emit FarePaid(_user, price, _busId, _zoneId, block.timestamp);
+        emit FarePaid(_user, price, _busId, _zoneId, _originZone, _destinationZone, _durationSeconds, block.timestamp);
     }
 
     /*//////////////////////////////////////////////////////////////////////
