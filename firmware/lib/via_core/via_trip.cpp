@@ -12,7 +12,10 @@ struct OpenTrip {
     bool inUse;
     CardUid uid;
     uint8_t originZone;
-    uint32_t lastTapMs;
+    /// @dev Momento del tap-in. Sirve para dos cosas: la ventana antirrebote y la duracion del
+    /// viaje que se reporta on-chain. Se compara siempre por resta sin signo, asi que el vuelco de
+    /// millis() cada ~49.7 dias no rompe el calculo mientras el viaje no dure mas que eso.
+    uint32_t boardedAtMs;
 };
 
 OpenTrip g_open[VIA_TRIP_MAX_OPEN];
@@ -70,6 +73,7 @@ bool reject(TripEvent& out, const CardUid& uid, TripRejectReason reason) {
     out.destinationZone = VIA_ZONE_UNKNOWN;
     out.tariffId = VIA_TARIFF_UNKNOWN;
     out.fareCop = 0;
+    out.durationSeconds = 0;
     return false;
 }
 
@@ -97,7 +101,8 @@ bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, T
     if (trip != nullptr) {
         // La tarjeta ya tenia viaje abierto -> esto es un tap-out... salvo que sea un rebote del
         // lector. Se compara contra el ultimo tap de ESA tarjeta, no contra un delay global.
-        if (nowMs - trip->lastTapMs < VIA_TRIP_DEBOUNCE_MS) {
+        const uint32_t elapsedMs = nowMs - trip->boardedAtMs;
+        if (elapsedMs < VIA_TRIP_DEBOUNCE_MS) {
             return reject(out, uid, VIA_TRIP_REASON_DEBOUNCE);
         }
 
@@ -117,6 +122,9 @@ bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, T
         out.destinationZone = currentZone;
         out.tariffId = tariffId;
         out.fareCop = viaTariffCop(tariffId);
+        // Esta es la unica oportunidad de registrar cuanto duro el viaje: el tap-in no genera
+        // ninguna transaccion, asi que si no viaja en el cobro el dato se pierde.
+        out.durationSeconds = elapsedMs / 1000;
         return true;
     }
 
@@ -129,7 +137,7 @@ bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, T
     slot->inUse = true;
     slot->uid = uid;
     slot->originZone = currentZone;
-    slot->lastTapMs = nowMs;
+    slot->boardedAtMs = nowMs;
 
     out.kind = VIA_TRIP_TAP_IN;
     out.reason = VIA_TRIP_REASON_NONE;
@@ -139,6 +147,7 @@ bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, T
     out.destinationZone = VIA_ZONE_UNKNOWN;
     out.tariffId = VIA_TARIFF_UNKNOWN;
     out.fareCop = 0;
+    out.durationSeconds = 0;
     return true;
 }
 

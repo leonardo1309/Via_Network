@@ -46,6 +46,9 @@ double g_lastZoneDistanceM = -1.0;
 /** @brief Total cobrado en la corrida, en pesos. */
 uint32_t g_totalCop = 0;
 
+/** @brief Ultimo tap procesado, para poder verificarlo desde las pruebas. */
+TripEvent g_lastEvent = {};
+
 // ---------------------------------------------------------------------------
 //  Datos para emitir el comando `cast send` de cada cobro
 // ---------------------------------------------------------------------------
@@ -61,14 +64,19 @@ uint32_t g_busId = 101;
 
 /**
  * @brief Imprime el comando `cast send` que ejecuta on-chain el cobro recien calculado.
- * @param wallet Wallet del pasajero.
- * @param tariffId Id de tarifa (el zoneId que espera el contrato).
+ * @param ev Evento de tap-out ya resuelto (wallet, tarifa, trayecto y duracion).
  */
-void printCastCommand(const char* wallet, uint8_t tariffId) {
+void printCastCommand(const TripEvent& ev) {
     printf("\n           --- Para cobrarlo de verdad, pega esto en la terminal (WSL): ---\n");
     printf("           cast send %s \\\n", g_operatorAddr);
-    printf("             \"collectFare(address,uint256,uint256)\" \\\n");
-    printf("             %s %u %u \\\n", wallet, static_cast<unsigned>(g_busId), static_cast<unsigned>(tariffId));
+    printf("             \"collectFare(address,uint256,uint256,uint256,uint256,uint256)\" \\\n");
+    printf("             %s %u %u %u %u %u \\\n",
+           ev.wallet,
+           static_cast<unsigned>(g_busId),
+           static_cast<unsigned>(ev.tariffId),
+           static_cast<unsigned>(ev.originZone),
+           static_cast<unsigned>(ev.destinationZone),
+           static_cast<unsigned>(ev.durationSeconds));
     printf("             --rpc-url %s --account %s\n", g_rpcUrl, g_accountName);
 }
 
@@ -137,18 +145,15 @@ void printTripEvent(const TripEvent& ev) {
                    hex,
                    static_cast<unsigned>(ev.destinationZone),
                    viaZoneName(ev.destinationZone));
-            printf("           tramo  %s -> %s  (%s)\n",
+            printf("           tramo  %s -> %s  (%s)  ·  %u min\n",
                    viaZoneName(ev.originZone),
                    viaZoneName(ev.destinationZone),
-                   viaTariffName(ev.tariffId));
+                   viaTariffName(ev.tariffId),
+                   static_cast<unsigned>(ev.durationSeconds / 60));
             printf("           TARIFA $%u COP   (tarifa on-chain zoneId=%u)\n",
                    static_cast<unsigned>(ev.fareCop),
                    static_cast<unsigned>(ev.tariffId));
-            printf("           -> el firmware real llamaria collectFare(%s, %u, %u)\n",
-                   ev.wallet,
-                   static_cast<unsigned>(g_busId),
-                   static_cast<unsigned>(ev.tariffId));
-            printCastCommand(ev.wallet, ev.tariffId);
+            printCastCommand(ev);
             g_totalCop += ev.fareCop;
             break;
 
@@ -168,9 +173,8 @@ bool pollCard() {
         return false;
     }
 
-    TripEvent ev;
-    viaTripHandleTap(uid, g_currentZone, g_clockMs, ev);
-    printTripEvent(ev);
+    viaTripHandleTap(uid, g_currentZone, g_clockMs, g_lastEvent);
+    printTripEvent(g_lastEvent);
     return true;
 }
 
@@ -571,6 +575,13 @@ void testEndToEndTrip() {
     checkEq(g_totalCop - beforeCop, 4000, "se cobro $4000 COP por el tramo Chia -> Tabio (2 bandas)");
     checkEq(viaFareTariffId(2, 4), 3, "el tramo mapea al zoneId 3 on-chain");
 
+    // El recibo tiene que llevar el trayecto y la duracion, que es lo que muestra la MiniApp.
+    checkEq(g_lastEvent.originZone, 2, "el recibo reporta origen Chia");
+    checkEq(g_lastEvent.destinationZone, 4, "el recibo reporta destino Tabio");
+    // Subio en el paso 3 (reloj 360 s: con asignacion por cercania el bus ya cuenta como Chia antes
+    // de llegar al casco urbano) y bajo en el paso 9 (1440 s): 1080 s = 18 min.
+    checkEq(g_lastEvent.durationSeconds, 1080, "el recibo reporta 1080 s (18 min) de viaje");
+
     // --- TAP-OUT del que subio a mitad de ruta ---
     printf("\n  >>> TAP-OUT del pasajero que subio a mitad de ruta <<<\n");
     beforeCop = g_totalCop;
@@ -581,6 +592,10 @@ void testEndToEndTrip() {
     printf("\n  VERIFICACION DEL QUE SUBIO ENTRE ZONAS:\n");
     checkEq(g_totalCop - beforeCop, 5000,
             "se cobro $5000 por Portal Norte -> Tabio (3 bandas), pese a haber subido en la ruta");
+    checkEq(g_lastEvent.originZone, 1, "su recibo reporta origen Portal Norte");
+    checkEq(g_lastEvent.destinationZone, 4, "su recibo reporta destino Tabio");
+    // Subio en el paso 2 (reloj 180 s), o sea 6 minutos antes que el otro pasajero.
+    checkEq(g_lastEvent.durationSeconds, 1260, "su viaje duro 1260 s, mas que el del otro pasajero");
 }
 
 /**

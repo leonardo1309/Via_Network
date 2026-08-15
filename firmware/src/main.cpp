@@ -328,8 +328,12 @@ bool getNonceAndGasPrice(const String& fromAddress, uint32_t& nonceOut, unsigned
  * @param userAddress Direccion (con 0x) del pasajero a quien se le descuenta el pasaje.
  * @param busId Identificador del bus que realiza el cobro.
  * @param zoneId Id de TARIFA del tramo recorrido (ver viaFareTariffId), no el id de zona geografica.
+ * @param originZone Zona del corredor donde el pasajero hizo tap-in.
+ * @param destinationZone Zona donde hizo tap-out.
+ * @param durationSeconds Duracion del viaje medida por el validador.
  */
-void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId) {
+void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId, uint256_t originZone,
+                 uint256_t destinationZone, uint256_t durationSeconds) {
     Serial.println("\n==========================================");
     Serial.println("COBRO DE PASAJE - VIA NETWORK");
     Serial.println("==========================================");
@@ -357,7 +361,11 @@ void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId) {
 
     Serial.println("[Web3] Firmando transacción...");
     string user(userAddress);
-    string data = contract.SetupContractData("collectFare(address,uint256,uint256)", &user, &busId, &zoneId);
+    // Los tres campos nuevos van como uint256 y no como uint8/uint32: en la codificacion ABI ocupan
+    // 32 bytes igual (tambien en los datos del evento, asi que no ahorrarian gas), y de esta forma
+    // Web3E los codifica con el mismo tipo que ya maneja, sin conversiones a medida.
+    string data = contract.SetupContractData("collectFare(address,uint256,uint256,uint256,uint256,uint256)", &user,
+                                             &busId, &zoneId, &originZone, &destinationZone, &durationSeconds);
 
     string to(CONTRACT_ADDRESS);
     uint256_t value = 0;
@@ -406,14 +414,20 @@ void handleTripEvent(const TripEvent& ev) {
       break;
 
     case VIA_TRIP_TAP_OUT:
-      Serial.printf("[TAP-OUT] Tarjeta %s: %s -> %s (%s) = $%u COP, tarifa %u\n",
+      Serial.printf("[TAP-OUT] Tarjeta %s: %s -> %s (%s) = $%u COP, tarifa %u, %u min\n",
                     hex,
                     viaZoneName(ev.originZone),
                     viaZoneName(ev.destinationZone),
                     viaTariffName(ev.tariffId),
                     (unsigned)ev.fareCop,
-                    (unsigned)ev.tariffId);
-      collectFare(ev.wallet, (uint256_t)BUS_ID, (uint256_t)ev.tariffId);
+                    (unsigned)ev.tariffId,
+                    (unsigned)(ev.durationSeconds / 60));
+      collectFare(ev.wallet,
+                  (uint256_t)BUS_ID,
+                  (uint256_t)ev.tariffId,
+                  (uint256_t)ev.originZone,
+                  (uint256_t)ev.destinationZone,
+                  (uint256_t)ev.durationSeconds);
       break;
 
     case VIA_TRIP_REJECTED:

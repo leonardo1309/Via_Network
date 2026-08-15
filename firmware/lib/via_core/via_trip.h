@@ -53,11 +53,12 @@ struct TripEvent {
     TripEventKind kind;
     TripRejectReason reason;
     CardUid uid;
-    const char* wallet;      ///< Wallet del pasajero, o nullptr si la tarjeta es desconocida.
-    uint8_t originZone;      ///< Zona del tap-in.
-    uint8_t destinationZone; ///< Zona del tap-out (0 mientras el viaje siga abierto).
-    uint8_t tariffId;        ///< Id de tarifa a cobrar on-chain (solo en VIA_TRIP_TAP_OUT).
-    uint32_t fareCop;        ///< Tarifa en pesos (solo en VIA_TRIP_TAP_OUT).
+    const char* wallet;       ///< Wallet del pasajero, o nullptr si la tarjeta es desconocida.
+    uint8_t originZone;       ///< Zona del tap-in.
+    uint8_t destinationZone;  ///< Zona del tap-out (0 mientras el viaje siga abierto).
+    uint8_t tariffId;         ///< Id de tarifa a cobrar on-chain (solo en VIA_TRIP_TAP_OUT).
+    uint32_t fareCop;         ///< Tarifa en pesos (solo en VIA_TRIP_TAP_OUT).
+    uint32_t durationSeconds; ///< Duracion del viaje (solo en VIA_TRIP_TAP_OUT).
 };
 
 /**
