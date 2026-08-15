@@ -41,9 +41,6 @@ taps con los mismos comandos (`t`, `n`, `r`, `s`) desde `pio device monitor`.
 
 ## Zonas del corredor
 
-Geocerca de 2500 m alrededor de cada punto (`VIA_ZONE_GEOFENCE_RADIUS_M`). El par de zonas más
-cercano es Chía↔Cajicá a 7.53 km, o sea 3× el radio: no hay forma de que dos geocercas se solapen.
-
 | Zona | Lugar | Latitud | Longitud |
 |---|---|---|---|
 | 1 | Portal Norte (Bogotá) | 4.7538 | -74.0453 |
@@ -51,9 +48,33 @@ cercano es Chía↔Cajicá a 7.53 km, o sea 3× el radio: no hay forma de que do
 | 3 | Cajicá | 4.9175 | -74.0248 |
 | 4 | Tabio (destino final) | 4.9158 | -74.0983 |
 
-El recorrido simulado son 10 puntos: los 4 de las zonas más 2 intermedios por tramo que quedan
-**deliberadamente fuera de toda geocerca**, para que la prueba ejercite también el estado "en
-tránsito" y no sólo los aciertos.
+**La zona se asigna por cercanía, no por geocerca.** Cualquier punto del corredor pertenece a la
+zona cuyo centro tiene más cerca, así que **no existe el estado "en tránsito"**: en toda la ruta hay
+una zona tarifaria válida.
+
+Esto es deliberado y corrige un problema de diseño real. Con geocercas estrictas de 2.5 km, un
+pasajero que sube entre Chía y Cajicá quedaba sin poder pagar — y el rechazo era invisible para él:
+el sistema no le cobraba y se bajaba creyendo que sí. Peor todavía, si su tap-in se rechazaba, el
+tap siguiente abría un viaje nuevo en vez de cerrar el anterior, y nadie cobraba nada sin que se
+emitiera ningún error.
+
+Quedan dos radios, con propósitos distintos:
+
+| Constante | Valor | Para qué |
+|---|---|---|
+| `VIA_ZONE_GEOFENCE_RADIUS_M` | 2500 m | Sólo presentación: distinguir "en Chía" de "a 3 km de Chía" |
+| `VIA_ZONE_MAX_SNAP_M` | 15000 m | Cordura: más allá se rechaza (fix corrupto, bus fuera de ruta) |
+
+15 km cubre el corredor con margen: el punto de la ruta más alejado de toda zona es la mitad del
+tramo Portal Norte→Chía, a ~5.9 km.
+
+> **Efecto lateral a tener presente:** la tarifa cambia de golpe en el punto medio entre dos zonas.
+> Dos pasajeros que suben a 100 m uno del otro, a ambos lados de esa frontera, pueden pagar distinto.
+> Es inherente a cualquier sistema por zonas; es el precio de no tener huecos de cobertura.
+
+El recorrido simulado son 10 puntos: los 4 centros de zona más 2 intermedios por tramo, deliberadamente
+lejos de todo casco urbano, para que la prueba ejercite la asignación por cercanía y no sólo los
+centros exactos.
 
 ## Tarifas
 

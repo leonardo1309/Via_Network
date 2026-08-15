@@ -559,16 +559,26 @@ void setup(void) {
  */
 void loop(void) {
   // 1. Actualizar la posicion. No bloquea: si no hay sentencia nueva, sigue de largo.
+  // La zona se asigna por cercania (viaZoneNearest), no por geocerca: en cualquier punto de la ruta
+  // hay una zona tarifaria valida, para que un pasajero que sube entre municipios pueda pagar.
   GpsFix fix;
   if (viaGpsReadFix(fix)) {
     g_lastFix = fix;
-    const uint8_t zone = viaZoneIdAt(fix.pos);
+    double distanceM = -1.0;
+    const ZoneRef* nearest = viaZoneNearest(fix.pos, &distanceM);
+    const uint8_t zone = (nearest != nullptr) ? nearest->id : VIA_ZONE_UNKNOWN;
+
     if (zone != g_currentZone) {
       if (zone == VIA_ZONE_UNKNOWN) {
-        Serial.println("[GPS] El bus salió de la zona: en tránsito.");
-      } else {
-        Serial.printf("[GPS] Entrando a zona %u (%s) — %.4f, %.4f\n",
+        Serial.printf("[GPS] Posición fuera del corredor (%.4f, %.4f): no se puede cobrar.\n",
+                      fix.pos.lat, fix.pos.lon);
+      } else if (distanceM <= VIA_ZONE_GEOFENCE_RADIUS_M) {
+        Serial.printf("[GPS] En zona %u (%s) — %.4f, %.4f\n",
                       (unsigned)zone, viaZoneName(zone), fix.pos.lat, fix.pos.lon);
+      } else {
+        Serial.printf("[GPS] Zona tarifaria %u (%s), a %.1f km — %.4f, %.4f\n",
+                      (unsigned)zone, viaZoneName(zone), distanceM / 1000.0,
+                      fix.pos.lat, fix.pos.lon);
       }
       g_currentZone = zone;
     }

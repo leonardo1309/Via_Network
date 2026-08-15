@@ -24,53 +24,52 @@ struct RouteStep {
  * @brief Recorrido de prueba: Portal Norte -> Chia -> Cajica -> Tabio, pasando por las 4 zonas en orden.
  *
  * @dev Sentencias NMEA reales, con checksum XOR correcto (verificado contra el parser). Entre cada
- * par de zonas hay dos puntos intermedios que quedan DELIBERADAMENTE fuera de toda geocerca, para
- * que la simulacion ejercite tambien el estado "en transito" y no solo los aciertos: si el codigo
- * de deteccion tuviera un bug que reporta siempre la ultima zona conocida, estos puntos lo delatan.
+ * par de zonas hay dos puntos intermedios que quedan DELIBERADAMENTE lejos de todo casco urbano
+ * (>= 2848 m del centro mas cercano), para que la simulacion ejercite la asignacion por cercania
+ * — que es la que permite cobrarle a alguien que sube en plena carretera — y no solo los centros
+ * exactos de cada zona.
  *
- * Distancias verificadas contra un radio de geocerca de 2500 m:
- *   - cada punto de zona cae dentro de UNA sola geocerca (la suya, a 0 m);
- *   - cada punto intermedio queda a >= 2848 m de la zona mas cercana, o sea fuera de todas;
- *   - el par de zonas mas cercano (Chia <-> Cajica) esta a 7.53 km, o sea 3x el radio: no hay
- *     forma de que dos geocercas se solapen.
+ * @dev Cada tramo tiene un punto antes y otro despues de su punto medio, asi que el recorrido cruza
+ * las tres fronteras tarifarias del corredor: si viaZoneNearest tuviera un bug de desempate, o si
+ * alguien volviera a introducir un estado "sin zona" entre municipios, estos puntos lo delatan.
  */
 const RouteStep ROUTE[] = {
     // [0] 4.7538, -74.0453 - Zona 1 - Portal Norte
     {"$GPRMC,130000.00,A,0445.2280,N,07402.7180,W,0.0,352.7,140826,,,A*46",
      "$GPGGA,130000.00,0445.2280,N,07402.7180,W,1,09,0.9,2570.0,M,46.9,M,,*45",
      "Zona 1 - Portal Norte"},
-    // [1] 4.7906, -74.0500 - en transito
+    // [1] 4.7906, -74.0500 - en ruta, mas cerca de Portal Norte
     {"$GPRMC,130300.00,A,0447.4360,N,07403.0000,W,32.0,352.7,140826,,,A*70",
      "$GPGGA,130300.00,0447.4360,N,07403.0000,W,1,10,0.9,2570.0,M,46.9,M,,*4A",
-     "en transito"},
-    // [2] 4.8273, -74.0547 - en transito
+     "en ruta Portal Norte -> Chia"},
+    // [2] 4.8273, -74.0547 - en ruta, ya mas cerca de Chia
     {"$GPRMC,130600.00,A,0449.6380,N,07403.2820,W,32.0,352.8,140826,,,A*70",
      "$GPGGA,130600.00,0449.6380,N,07403.2820,W,1,09,0.9,2570.0,M,46.9,M,,*4D",
-     "en transito"},
+     "en ruta Portal Norte -> Chia"},
     // [3] 4.8588, -74.0587 - Zona 2 - Chia
     {"$GPRMC,130900.00,A,0451.5280,N,07403.5220,W,32.0,30.0,140826,,,A*46",
      "$GPGGA,130900.00,0451.5280,N,07403.5220,W,1,10,0.9,2570.0,M,46.9,M,,*4C",
      "Zona 2 - Chia"},
-    // [4] 4.8823, -74.0451 - en transito
+    // [4] 4.8823, -74.0451 - en ruta, todavia mas cerca de Chia
     {"$GPRMC,131200.00,A,0452.9380,N,07402.7060,W,32.0,29.7,140826,,,A*48",
      "$GPGGA,131200.00,0452.9380,N,07402.7060,W,1,09,0.9,2570.0,M,46.9,M,,*45",
-     "en transito"},
-    // [5] 4.8940, -74.0384 - en transito
+     "en ruta Chia -> Cajica"},
+    // [5] 4.8940, -74.0384 - en ruta, ya mas cerca de Cajica (cruzo el punto medio)
     {"$GPRMC,131500.00,A,0453.6400,N,07402.3040,W,32.0,30.0,140826,,,A*47",
      "$GPGGA,131500.00,0453.6400,N,07402.3040,W,1,10,0.9,2570.0,M,46.9,M,,*4D",
-     "en transito"},
+     "en ruta Chia -> Cajica"},
     // [6] 4.9175, -74.0248 - Zona 3 - Cajica
     {"$GPRMC,131800.00,A,0455.0500,N,07401.4880,W,32.0,268.6,140826,,,A*72",
      "$GPGGA,131800.00,0455.0500,N,07401.4880,W,1,09,0.9,2570.0,M,46.9,M,,*49",
      "Zona 3 - Cajica"},
-    // [7] 4.9168, -74.0542 - en transito
+    // [7] 4.9168, -74.0542 - en ruta, todavia mas cerca de Cajica
     {"$GPRMC,132100.00,A,0455.0080,N,07403.2520,W,32.0,268.4,140826,,,A*74",
      "$GPGGA,132100.00,0455.0080,N,07403.2520,W,1,10,0.9,2570.0,M,46.9,M,,*45",
-     "en transito"},
-    // [8] 4.9163, -74.0726 - en transito
+     "en ruta Cajica -> Tabio"},
+    // [8] 4.9163, -74.0726 - en ruta, ya mas cerca de Tabio
     {"$GPRMC,132400.00,A,0454.9780,N,07404.3560,W,32.0,268.9,140826,,,A*71",
      "$GPGGA,132400.00,0454.9780,N,07404.3560,W,1,09,0.9,2570.0,M,46.9,M,,*45",
-     "en transito"},
+     "en ruta Cajica -> Tabio"},
     // [9] 4.9158, -74.0983 - Zona 4 - Tabio
     {"$GPRMC,132700.00,A,0454.9480,N,07405.8980,W,0.0,268.9,140826,,,A*48",
      "$GPGGA,132700.00,0454.9480,N,07405.8980,W,1,10,0.9,2570.0,M,46.9,M,,*45",

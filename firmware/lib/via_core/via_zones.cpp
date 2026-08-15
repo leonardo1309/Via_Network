@@ -9,9 +9,9 @@ const ZoneRef VIA_ZONES[] = {
 
 const size_t VIA_ZONE_COUNT = sizeof(VIA_ZONES) / sizeof(VIA_ZONES[0]);
 
-const ZoneRef* viaZoneAt(const GeoPoint& p, double radiusM) {
+const ZoneRef* viaZoneNearest(const GeoPoint& p, double* distanceMOut, double maxM) {
     const ZoneRef* best = nullptr;
-    double bestDistance = radiusM;
+    double bestDistance = maxM;
 
     for (size_t i = 0; i < VIA_ZONE_COUNT; ++i) {
         const double d = viaHaversineMeters(p, VIA_ZONES[i].center);
@@ -21,11 +21,15 @@ const ZoneRef* viaZoneAt(const GeoPoint& p, double radiusM) {
         }
     }
 
+    if (distanceMOut != nullptr) {
+        *distanceMOut = (best != nullptr) ? bestDistance : -1.0;
+    }
+
     return best;
 }
 
-uint8_t viaZoneIdAt(const GeoPoint& p, double radiusM) {
-    const ZoneRef* zone = viaZoneAt(p, radiusM);
+uint8_t viaZoneIdAt(const GeoPoint& p) {
+    const ZoneRef* zone = viaZoneNearest(p);
     return zone != nullptr ? zone->id : VIA_ZONE_UNKNOWN;
 }
 

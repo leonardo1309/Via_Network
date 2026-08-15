@@ -164,8 +164,8 @@ Se abre la consola del validador. La secuencia exacta:
 
 | Escribís | Qué pasa |
 |---|---|
-| `n` | El bus sale de Portal Norte → en tránsito |
-| `n` | sigue en tránsito |
+| `n` | El bus sale de Portal Norte (sigue asignado a esa zona, es la más cercana) |
+| `n` | cruza el punto medio → ya se asigna a Chía |
 | `n` | **llega a Chía (zona 2)** |
 | `t1` | **TAP-IN** del pasajero 1 — abre el viaje |
 | `n` `n` `n` | pasa por Cajicá (zona 3), el viaje sigue abierto |
@@ -188,8 +188,10 @@ En el tap-out imprime el cobro y el comando exacto para ejecutarlo:
 
 Lo firma **`via-validator`**, no el admin: `collectFare` es `onlyRole(VALIDATOR_ROLE)`.
 
-> Para ver los rechazos: hacé `t1` cuando el bus está **en tránsito** (entre zonas) y sale
-> `RECHAZADO … sin zona GPS`. Es correcto: sin zona no hay origen ni destino.
+> **No existe el estado "en tránsito"**: la zona se asigna por cercanía, así que en cualquier punto
+> de la ruta se puede cobrar. Un pasajero que sube entre Chía y Cajicá paga la tarifa de la zona que
+> tenga más cerca. El único rechazo por posición es si el GPS no tiene fix o reporta algo fuera del
+> corredor (>15 km), que sería un fix corrupto.
 
 ---
 

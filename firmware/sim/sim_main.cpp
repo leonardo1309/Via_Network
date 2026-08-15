@@ -37,8 +37,11 @@ uint32_t g_clockMs = 0;
 /** @brief Ultima posicion conocida del bus. */
 GpsFix g_lastFix = {};
 
-/** @brief Ultima zona conocida (VIA_ZONE_UNKNOWN si el bus va en transito). */
+/** @brief Zona tarifaria asignada ahora (la mas cercana). VIA_ZONE_UNKNOWN si la posicion no sirve. */
 uint8_t g_currentZone = VIA_ZONE_UNKNOWN;
+
+/** @brief Distancia en metros al centro de esa zona; -1 si no hay zona asignada. */
+double g_lastZoneDistanceM = -1.0;
 
 /** @brief Total cobrado en la corrida, en pesos. */
 uint32_t g_totalCop = 0;
@@ -83,8 +86,11 @@ void pollGps(bool verbose) {
         return;
     }
 
+    double distanceM = -1.0;
+    const ZoneRef* zone = viaZoneNearest(fix.pos, &distanceM);
     g_lastFix = fix;
-    g_currentZone = viaZoneIdAt(fix.pos);
+    g_lastZoneDistanceM = distanceM;
+    g_currentZone = (zone != nullptr) ? zone->id : VIA_ZONE_UNKNOWN;
 
     if (!verbose) {
         return;
@@ -98,9 +104,13 @@ void pollGps(bool verbose) {
            static_cast<unsigned>(fix.satellites));
 
     if (g_currentZone == VIA_ZONE_UNKNOWN) {
-        printf("en transito (fuera de toda zona)\n");
+        printf("posicion fuera del corredor — no se puede cobrar\n");
+    } else if (distanceM <= VIA_ZONE_GEOFENCE_RADIUS_M) {
+        printf("ZONA %u (%s) — en la zona\n",
+               static_cast<unsigned>(g_currentZone), viaZoneName(g_currentZone));
     } else {
-        printf("ZONA %u (%s)\n", static_cast<unsigned>(g_currentZone), viaZoneName(g_currentZone));
+        printf("ZONA %u (%s) — en ruta, a %.1f km\n",
+               static_cast<unsigned>(g_currentZone), viaZoneName(g_currentZone), distanceM / 1000.0);
     }
 }
 
@@ -175,11 +185,13 @@ void printStatus() {
            viaSimGpsStepLabel());
     printf("  Posicion      : %.4f, %.4f\n", g_lastFix.pos.lat, g_lastFix.pos.lon);
     if (g_currentZone == VIA_ZONE_UNKNOWN) {
-        printf("  Zona          : en transito\n");
+        printf("  Zona          : sin posicion valida\n");
     } else {
-        printf("  Zona          : %u (%s)\n",
+        printf("  Zona          : %u (%s), a %.1f km del centro%s\n",
                static_cast<unsigned>(g_currentZone),
-               viaZoneName(g_currentZone));
+               viaZoneName(g_currentZone),
+               g_lastZoneDistanceM / 1000.0,
+               g_lastZoneDistanceM <= VIA_ZONE_GEOFENCE_RADIUS_M ? " (en la zona)" : "");
     }
     printf("  Pasajeros a bordo: %u\n", static_cast<unsigned>(viaTripOpenCount()));
     printf("  Reloj simulado: %u s\n", static_cast<unsigned>(g_clockMs / 1000));
@@ -426,28 +438,59 @@ void testNmeaParser() {
 }
 
 /**
- * @brief Prueba 2: las 4 zonas se detectan por geocerca y los puntos intermedios no.
+ * @brief Prueba 2: cada punto del corredor recibe la zona mas cercana; no hay huecos.
  */
 void testZoneDetection() {
-    printf("\n[2] Deteccion de zona por geocerca\n");
+    printf("\n[2] Asignacion de zona por cercania\n");
 
     checkEq(static_cast<long>(VIA_ZONE_COUNT), 4, "hay 4 zonas de referencia");
 
     // El centro exacto de cada zona debe caer en su propia zona.
     for (size_t i = 0; i < VIA_ZONE_COUNT; ++i) {
         char msg[80];
-        snprintf(msg, sizeof(msg), "el centro de la zona %u (%s) se detecta como esa zona",
+        snprintf(msg, sizeof(msg), "el centro de la zona %u (%s) se asigna a esa zona",
                  static_cast<unsigned>(VIA_ZONES[i].id), VIA_ZONES[i].name);
         check(viaZoneIdAt(VIA_ZONES[i].center) == VIA_ZONES[i].id, msg);
     }
 
-    // Un punto claramente fuera del corredor no debe caer en ninguna zona.
-    const GeoPoint farAway = {4.6100, -74.0800}; // sur de Bogota
-    check(viaZoneIdAt(farAway) == VIA_ZONE_UNKNOWN, "un punto lejos del corredor no cae en ninguna zona");
+    // Lo importante del cambio de diseno: un punto lejos de toda geocerca YA NO queda sin zona.
+    // El pasajero que sube ahi tiene que poder pagar.
+    const GeoPoint betweenChiaCajica = {4.8823, -74.0451};
+    double d = -1.0;
+    const ZoneRef* z = viaZoneNearest(betweenChiaCajica, &d);
+    check(z != nullptr, "un punto intermedio Chia-Cajica SI recibe zona (antes quedaba sin cobrar)");
+    check(d > VIA_ZONE_GEOFENCE_RADIUS_M, "y esta fuera de la geocerca, o sea que no es un caso trivial");
+    checkEq(viaZoneIdAt(betweenChiaCajica), 2, "se le asigna Chia, que es la mas cercana");
 
-    // Un punto a mitad de camino entre Chia y Cajica: en transito.
-    const GeoPoint between = {4.8823, -74.0451};
-    check(viaZoneIdAt(between) == VIA_ZONE_UNKNOWN, "un punto intermedio Chia-Cajica queda en transito");
+    // Del otro lado del punto medio, la mas cercana ya es Cajica.
+    const GeoPoint closerToCajica = {4.8940, -74.0384};
+    checkEq(viaZoneIdAt(closerToCajica), 3, "un poco mas adelante, la mas cercana es Cajica");
+
+    // Ningun punto del recorrido simulado puede quedarse sin zona: si alguno quedara sin asignar,
+    // un pasajero que suba ahi no podria pagar. Se recorre la ruta entera comprobandolo.
+    viaGpsBegin();
+    bool allAssigned = true;
+    uint16_t assignedSteps = 0;
+    do {
+        GpsFix fix;
+        if (viaGpsReadFix(fix)) {
+            ++assignedSteps;
+            if (viaZoneIdAt(fix.pos) == VIA_ZONE_UNKNOWN) {
+                allAssigned = false;
+                printf("      (paso %u sin zona: %.4f, %.4f)\n",
+                       static_cast<unsigned>(viaSimGpsStepIndex() + 1), fix.pos.lat, fix.pos.lon);
+            }
+        }
+    } while (viaSimGpsAdvance());
+
+    checkEq(assignedSteps, viaSimGpsStepCount(), "se evaluaron todos los puntos del recorrido");
+    check(allAssigned, "ningun punto del recorrido queda sin zona (no hay huecos de cobertura)");
+    viaSimGpsReset();
+
+    // Un punto absurdamente lejos si debe rechazarse: es un fix corrupto, no un pasajero.
+    const GeoPoint farAway = {4.6100, -74.0800}; // sur de Bogota, a ~19 km de Portal Norte
+    check(viaZoneIdAt(farAway) == VIA_ZONE_UNKNOWN,
+          "un punto fuera del corredor (>15 km) se rechaza por cordura");
 }
 
 /**
@@ -480,13 +523,19 @@ void testEndToEndTrip() {
 
     printf("\n  ...el bus avanza hacia Chia...\n");
     check(advance(), "avanza al primer punto intermedio");
-    checkEq(g_currentZone, VIA_ZONE_UNKNOWN, "entre Portal Norte y Chia el bus queda en transito");
+    checkEq(g_currentZone, 1, "a mitad de camino sigue asignado a Portal Norte, la mas cercana");
+    check(g_lastZoneDistanceM > VIA_ZONE_GEOFENCE_RADIUS_M,
+          "y esta fuera de la geocerca, o sea que se resolvio por cercania");
 
-    // Un tap en transito no puede abrir viaje: no hay zona de origen.
-    printf("\n  Se intenta un tap mientras el bus va en transito (debe rechazarse):\n");
-    viaSimTriggerTapForUid(0);
-    pollCard();
-    checkEq(static_cast<long>(viaTripOpenCount()), 0, "un tap en transito no abre viaje");
+    // El cambio de diseno: un pasajero que sube entre zonas SI puede pagar.
+    printf("\n  Un pasajero sube a mitad de camino, lejos de todo casco urbano:\n");
+    viaSimTriggerTapForUid(1);
+    check(pollCard(), "el tap se acepta (antes se rechazaba por 'en transito')");
+    checkEq(static_cast<long>(viaTripOpenCount()), 1, "abrio viaje desde la zona mas cercana");
+
+    CardUid card1;
+    viaSimCardUid(1, card1);
+    checkEq(viaTripOriginZone(card1), 1, "su origen es Portal Norte");
 
     check(driveUntilZone(2), "el bus llega a la zona 2 (Chia)");
     checkEq(g_currentZone, 2, "zona actual = 2 (Chia)");
@@ -495,7 +544,7 @@ void testEndToEndTrip() {
     printf("\n  >>> TAP-IN manual del pasajero 1 en Chia <<<\n");
     viaSimTriggerTapForUid(0);
     check(pollCard(), "el lector entrega el tap disparado a mano");
-    checkEq(static_cast<long>(viaTripOpenCount()), 1, "queda 1 viaje abierto");
+    checkEq(static_cast<long>(viaTripOpenCount()), 2, "quedan 2 viajes abiertos (el de mitad de ruta y este)");
 
     CardUid card0;
     viaSimCardUid(0, card0);
@@ -505,7 +554,7 @@ void testEndToEndTrip() {
     printf("\n  ...el bus sigue hacia Cajica...\n");
     check(driveUntilZone(3), "el bus pasa por la zona 3 (Cajica)");
     checkEq(g_currentZone, 3, "zona actual = 3 (Cajica)");
-    checkEq(static_cast<long>(viaTripOpenCount()), 1, "el viaje sigue abierto al pasar por Cajica");
+    checkEq(static_cast<long>(viaTripOpenCount()), 2, "los viajes siguen abiertos al pasar por Cajica");
 
     // --- Tramo final: Tabio ---
     printf("\n  ...el bus sigue hacia Tabio...\n");
@@ -514,14 +563,24 @@ void testEndToEndTrip() {
 
     // --- TAP-OUT en Tabio ---
     printf("\n  >>> TAP-OUT manual del pasajero 1 en Tabio <<<\n");
-    const uint32_t beforeCop = g_totalCop;
+    uint32_t beforeCop = g_totalCop;
     viaSimTriggerTapForUid(0);
     check(pollCard(), "el lector entrega el tap-out");
-    checkEq(static_cast<long>(viaTripOpenCount()), 0, "el viaje quedo cerrado");
 
     printf("\n  VERIFICACION DE LA TARIFA DEL TRAMO CHIA -> TABIO:\n");
     checkEq(g_totalCop - beforeCop, 4000, "se cobro $4000 COP por el tramo Chia -> Tabio (2 bandas)");
     checkEq(viaFareTariffId(2, 4), 3, "el tramo mapea al zoneId 3 on-chain");
+
+    // --- TAP-OUT del que subio a mitad de ruta ---
+    printf("\n  >>> TAP-OUT del pasajero que subio a mitad de ruta <<<\n");
+    beforeCop = g_totalCop;
+    viaSimTriggerTapForUid(1);
+    check(pollCard(), "el lector entrega su tap-out");
+    checkEq(static_cast<long>(viaTripOpenCount()), 0, "no queda nadie a bordo");
+
+    printf("\n  VERIFICACION DEL QUE SUBIO ENTRE ZONAS:\n");
+    checkEq(g_totalCop - beforeCop, 5000,
+            "se cobro $5000 por Portal Norte -> Tabio (3 bandas), pese a haber subido en la ruta");
 }
 
 /**

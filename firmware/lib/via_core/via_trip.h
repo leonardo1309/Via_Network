@@ -41,7 +41,7 @@ enum TripEventKind {
 /** @brief Por que se rechazo un tap. */
 enum TripRejectReason {
     VIA_TRIP_REASON_NONE = 0,
-    VIA_TRIP_REASON_NO_ZONE,       ///< Sin fix GPS o fuera de toda geocerca: no hay origen/destino.
+    VIA_TRIP_REASON_NO_ZONE,       ///< Sin fix GPS, o posicion absurdamente lejos del corredor.
     VIA_TRIP_REASON_UNKNOWN_CARD,  ///< El UID no esta asociado a ninguna wallet.
     VIA_TRIP_REASON_DEBOUNCE,      ///< La misma tarjeta volvio a tapear dentro de la ventana.
     VIA_TRIP_REASON_TOO_MANY_OPEN, ///< Se lleno la tabla de viajes abiertos.
@@ -70,7 +70,8 @@ void viaTripReset();
  * @dev `nowMs` se recibe como parametro en vez de llamar a millis() adentro para que la logica sea
  * pura y se pueda probar con tiempos deterministas desde el simulador.
  * @param uid UID leido (venga del PN532 o de la simulacion, da igual).
- * @param currentZone Zona en la que esta el bus ahora (VIA_ZONE_UNKNOWN si esta en transito).
+ * @param currentZone Zona tarifaria asignada al bus ahora — la mas cercana, ver viaZoneNearest.
+ * VIA_ZONE_UNKNOWN solo si no hay fix GPS o la posicion cae fuera del corredor.
  * @param nowMs Marca de tiempo actual en ms.
  * @param out [out] Que paso con este tap.
  * @return true si el tap produjo un evento util (tap-in o tap-out); false si fue rechazado.

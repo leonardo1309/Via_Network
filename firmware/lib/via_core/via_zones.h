@@ -19,12 +19,23 @@
 #define VIA_ZONE_UNKNOWN 0
 
 /**
- * @brief Radio de la geocerca alrededor de cada punto de referencia, en metros.
- * @dev 2.5 km cubre holgadamente el casco urbano de estos municipios sin que dos zonas se toquen:
- * el par de zonas mas cercano del corredor es Chia<->Cajica a 7.53 km, o sea 3 veces este radio.
- * Si se agregan zonas mas juntas hay que bajar este valor (o pasar a poligonos reales).
+ * @brief Radio a partir del cual se considera que el bus esta *parado en* la zona, en metros.
+ * @dev Ojo: esto NO decide la tarifa (para eso esta viaZoneNearest, que siempre asigna la zona mas
+ * cercana). Sirve solo para presentacion: distinguir "en Chia" de "a 3 km de Chia" en la pantalla
+ * del validador y en los logs. 2.5 km cubre el casco urbano de estos municipios sin que dos zonas
+ * se toquen: el par mas cercano del corredor es Chia<->Cajica a 7.53 km, 3 veces este radio.
  */
 #define VIA_ZONE_GEOFENCE_RADIUS_M 2500.0
+
+/**
+ * @brief Distancia maxima a la que todavia se acepta asignar una zona, en metros.
+ * @dev Es un limite de cordura, no una geocerca. El punto de la ruta mas alejado de toda zona es la
+ * mitad del tramo Portal Norte -> Chia, a ~5.9 km, asi que 15 km cubre el corredor entero con
+ * margen de sobra. Lo que descarta son posiciones absurdas: un fix corrupto, o el validador
+ * encendido fuera de ruta (p.ej. en el taller). En esos casos es preferible rechazar el tap a
+ * cobrarle a alguien la tarifa de una zona que esta a 40 km.
+ */
+#define VIA_ZONE_MAX_SNAP_M 15000.0
 
 /** @brief Un punto de referencia del corredor: el centro de una zona tarifaria. */
 struct ZoneRef {
@@ -45,22 +56,35 @@ extern const ZoneRef VIA_ZONES[];
 extern const size_t VIA_ZONE_COUNT;
 
 /**
- * @brief Devuelve la zona cuyo centro esta a menos de `radiusM` del punto dado.
- * @dev Si el punto cayera dentro de dos geocercas (no deberia con los radios actuales, ver el
- * @dev de VIA_ZONE_GEOFENCE_RADIUS_M) gana la mas cercana, no la primera de la lista.
+ * @brief Devuelve la zona tarifaria mas cercana a un punto — no existe el estado "en transito".
+ *
+ * @dev Este es el cambio de diseno importante frente a la version con geocercas estrictas: un
+ * pasajero se sube donde el bus para, no donde nosotros dibujamos un circulo. Si el tap solo
+ * funcionara dentro de un radio de 2.5 km, un pasajero que sube en el trayecto entre Chia y Cajica
+ * simplemente no podria pagar, y el rechazo seria invisible para el (el sistema no le cobra y el se
+ * baja creyendo que si). Asignar siempre la zona mas cercana convierte el corredor en una particion
+ * completa: cada punto pertenece a exactamente una zona tarifaria, la que tiene mas cerca.
+ *
+ * @dev Consecuencia a tener presente: la tarifa cambia de golpe en el punto medio entre dos zonas.
+ * Dos pasajeros que suben a 100 m uno del otro, a ambos lados de esa frontera, pueden pagar
+ * distinto. Es inherente a cualquier sistema por zonas y es el precio de no tener huecos.
+ *
  * @param p Posicion actual del bus.
- * @param radiusM Radio de la geocerca en metros.
- * @return Puntero a la zona, o nullptr si el bus esta en transito entre zonas.
+ * @param distanceMOut [out, opcional] Distancia en metros al centro de la zona devuelta. Sirve para
+ * distinguir "parado en Chia" de "a 3 km de Chia" (comparar contra VIA_ZONE_GEOFENCE_RADIUS_M).
+ * @param maxM Distancia maxima aceptable; mas alla se considera posicion invalida.
+ * @return Puntero a la zona mas cercana, o nullptr si el punto esta absurdamente lejos del corredor.
  */
-const ZoneRef* viaZoneAt(const GeoPoint& p, double radiusM = VIA_ZONE_GEOFENCE_RADIUS_M);
+const ZoneRef* viaZoneNearest(const GeoPoint& p, double* distanceMOut = nullptr,
+                              double maxM = VIA_ZONE_MAX_SNAP_M);
 
 /**
- * @brief Igual que viaZoneAt() pero devuelve directamente el id.
+ * @brief Igual que viaZoneNearest() pero devuelve directamente el id. Es la que usa el cobro.
  * @param p Posicion actual del bus.
- * @param radiusM Radio de la geocerca en metros.
- * @return Id de la zona, o VIA_ZONE_UNKNOWN si esta en transito.
+ * @return Id de la zona mas cercana, o VIA_ZONE_UNKNOWN si la posicion esta fuera de todo rango
+ * razonable (fix corrupto o validador fuera de ruta).
  */
-uint8_t viaZoneIdAt(const GeoPoint& p, double radiusM = VIA_ZONE_GEOFENCE_RADIUS_M);
+uint8_t viaZoneIdAt(const GeoPoint& p);
 
 /**
  * @brief Nombre legible de una zona por id.

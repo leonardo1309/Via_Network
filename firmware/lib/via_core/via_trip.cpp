@@ -81,6 +81,8 @@ void viaTripReset() {
 
 bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, TripEvent& out) {
     // Sin zona no se puede ni abrir ni cerrar un viaje: el origen y el destino SON la tarifa.
+    // Con la asignacion por cercania (ver viaZoneNearest) esto ya no ocurre por ir "en transito"
+    // entre zonas — solo si el GPS no tiene fix o reporta una posicion fuera del corredor.
     if (currentZone == VIA_ZONE_UNKNOWN) {
         return reject(out, uid, VIA_TRIP_REASON_NO_ZONE);
     }
@@ -160,7 +162,7 @@ const char* viaTripReasonText(TripRejectReason reason) {
         case VIA_TRIP_REASON_NONE:
             return "sin error";
         case VIA_TRIP_REASON_NO_ZONE:
-            return "sin zona GPS (el bus esta en transito o sin fix)";
+            return "sin posicion GPS valida (sin fix, o el bus esta fuera del corredor)";
         case VIA_TRIP_REASON_UNKNOWN_CARD:
             return "tarjeta no registrada";
         case VIA_TRIP_REASON_DEBOUNCE:
