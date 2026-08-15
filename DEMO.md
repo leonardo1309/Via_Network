@@ -165,12 +165,19 @@ viajar**, que es el menor entre lo que aprobaste y lo que realmente tenés.
 
 ## Paso 3 — Simular el recorrido y el tap (PowerShell)
 
-Usá la dirección nueva que imprimió el paso 1:
+En una **tercera** terminal PowerShell (las otras dos siguen ocupadas con `start` y el túnel):
 
 ```powershell
 cd "C:\Users\ASUS\Documents\VIA Network\firmware\sim"
+```
+
+```powershell
 .\build_sim.ps1 -- --operator <NUEVA> --account via-validator
 ```
+
+> **El `--` suelto antes de `--operator` es obligatorio.** Sin él PowerShell no reenvía los
+> argumentos al simulador y arranca con los valores por defecto —apuntando al contrato equivocado—
+> sin dar ningún aviso.
 
 Se abre la consola del validador. La secuencia exacta:
 
