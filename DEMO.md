@@ -17,8 +17,8 @@ Casi todo ya está en su lugar en Celo Sepolia:
 | Cosa | Estado |
 |---|---|
 | `VIA_Operator` desplegado | ✅ `0x26a2415c371671069AA30a00B292c5432B0885eb` |
-| Admin del contrato | ✅ `0x9875f61e3f3bd6f66720b381b245b5d86668886e` (13.25 CELO) |
-| Validador ESP32 tiene `VALIDATOR_ROLE` | ✅ `0x10cBc81e…` (0.473 CELO) |
+| Admin del contrato | ✅ `0x9875f61e…` — keystore `via-admin` (13.25 CELO) |
+| Validador tiene `VALIDATOR_ROLE` | ✅ `0x10cBc81e…` (0.473 CELO) |
 | Pasajero: saldo COPm | ✅ 4.500 |
 | Pasajero: USDm para la red fee | ✅ 0.497 |
 | Pasajero: allowance al operador | ✅ 13.500 COPm |
@@ -35,48 +35,57 @@ dirección, el allowance que el pasajero ya dio, y la configuración del fronten
 
 ---
 
-## Paso 0 — Identificar el keystore del admin (WSL)
+## Las dos cuentas: admin y validador, separadas
 
-`setZonePrice()` es `onlyRole(DEFAULT_ADMIN_ROLE)`, así que hace falta la llave de
-`0x9875f61e3f3bd6f66720b381b245b5d86668886e`. Los keystores de Foundry no guardan la dirección en
-claro, así que la única forma de saber cuál es, es abrirlos:
+Los dos roles se mantienen en cuentas distintas, que es como está pensado el contrato:
 
-```bash
-cast wallet address --account via-admin
-```
+| Rol | Cuenta | Keystore | Para qué |
+|---|---|---|---|
+| **Admin** (`DEFAULT_ADMIN_ROLE`) | `0x9875f61e…` | `via-admin` | `setZonePrice`, `setTreasury`, `deactivateBus` |
+| **Validador** (`VALIDATOR_ROLE`) | `0x10cBc81e…` | `via-validator` (crear) | `collectFare` — cobrar pasajes |
 
-Si no es ese, probá el resto (Ctrl+C para saltar los que no recuerdes):
-
-```bash
-for k in default defaultKey testAccount testAccountKey updraft via-deployer; do echo -n "$k -> "; cast wallet address --account "$k" 2>/dev/null || echo "(contraseña incorrecta o cancelada)"; done
-```
-
-Buscás el que imprima `0x9875f61e3f3bd6f66720b381b245b5d86668886e`.
+No es burocracia: el validador es una llave que vive **dentro de un bus**, físicamente accesible y
+en texto plano en `config.h`. Si esa llave se compromete, el admin la revoca con `deactivateBus()`
+y nada más se ve afectado. Si admin y validador fueran la misma cuenta, robar el dispositivo daría
+control total del contrato.
 
 ---
 
-## Paso 1 — Alinear las tarifas (WSL)
+## Paso 0 — Importar la llave del validador (WSL)
 
-Un comando. Te muestra las tarifas actuales, pide confirmación, y **solo manda transacción para las
-que no coincidan** (la 1 ya está bien, así que son 3):
-
-```bash
-cd "/mnt/c/Users/ASUS/Documents/VIA Network" && bash scripts/align-tariffs.sh --account <KEYSTORE-ADMIN> --grant-validator 0x9875f61e3f3bd6f66720b381b245b5d86668886e
-```
-
-Te va a pedir la contraseña una vez por transacción.
-
-El `--grant-validator` le da `VALIDATOR_ROLE` a la propia cuenta admin, para que puedas cobrar
-pasajes con `cast send` desde ese mismo keystore. Es opcional: si preferís firmar el cobro con la
-llave del ESP32 (que **ya tiene el rol**), omitilo e importá esa llave a un keystore:
+El admin ya lo tenés en `via-admin`. Falta tener la del validador a mano para firmar los cobros —
+esa cuenta **ya tiene `VALIDATOR_ROLE`** y 0.473 CELO para su propio gas, así que no hay que
+otorgar ningún rol:
 
 ```bash
 cast wallet import via-validator --interactive
 ```
 
-(la llave está en `firmware/src/config.h`, constante `PRIVATE_KEY` del bloque `APP_PROFILE_TESTNET`)
+Te pide la llave privada: copiala de `firmware/src/config.h`, la constante `PRIVATE_KEY` del bloque
+`#if defined(APP_PROFILE_TESTNET)`. Después una contraseña nueva.
 
-Al final el script verifica las 4 tarifas y el rol, y te dice si quedó algo mal.
+Comprobá que quedó bien — te tiene que imprimir `0x10cBc81e290C803Db2d96A3b6230147B38c2493F`:
+
+```bash
+cast wallet address --account via-validator
+```
+
+---
+
+## Paso 1 — Alinear las tarifas, como admin (WSL)
+
+Un comando. Te muestra las tarifas actuales, pide confirmación, y **solo manda transacción para las
+que no coincidan** (la 1 ya está bien, así que son 3):
+
+```bash
+cd "/mnt/c/Users/ASUS/Documents/VIA Network" && bash scripts/align-tariffs.sh --account via-admin
+```
+
+Te va a pedir la contraseña una vez por transacción. Al final verifica las 4 tarifas y te dice si
+quedó algo mal.
+
+> Sin `--grant-validator`: no queremos darle `VALIDATOR_ROLE` al admin. El cobro lo va a firmar
+> `via-validator`, que ya tiene el rol.
 
 ---
 
@@ -109,7 +118,7 @@ allowance de 13.500 COPm sigue vigente porque el contrato no cambió de direcci�
 
 ```powershell
 cd "C:\Users\ASUS\Documents\VIA Network\firmware\sim"
-.\build_sim.ps1 -- --operator 0x26a2415c371671069AA30a00B292c5432B0885eb --account <KEYSTORE-ADMIN>
+.\build_sim.ps1 -- --operator 0x26a2415c371671069AA30a00B292c5432B0885eb --account via-validator
 ```
 
 Se abre la consola del validador. La secuencia exacta:
@@ -135,8 +144,10 @@ En el tap-out imprime el cobro y el comando exacto para ejecutarlo:
            cast send 0x26a2415c371671069AA30a00B292c5432B0885eb \
              "collectFare(address,uint256,uint256)" \
              0x0c3eF153D16a760e1C6a9A2c1223b0058e3332D7 101 3 \
-             --rpc-url celo_sepolia --account <KEYSTORE-ADMIN>
+             --rpc-url celo_sepolia --account via-validator
 ```
+
+Lo firma **`via-validator`**, no el admin: `collectFare` es `onlyRole(VALIDATOR_ROLE)`.
 
 > Para ver los rechazos: hacé `t1` cuando el bus está **en tránsito** (entre zonas) y sale
 > `RECHAZADO … sin zona GPS`. Es correcto: sin zona no hay origen ni destino.
@@ -171,8 +182,10 @@ correcto — pero el número de "pasajes" no es exacto con tarifas distintas. Es
 igual, pero antes de mainnet hay que poner la wallet real con `setTreasury()` y arreglar
 `TREASURY_ADDRESS` en `.env` (además está duplicado en ese archivo, dos líneas con el mismo valor).
 
-**No corras el ESP32 y `cast send` al mismo tiempo** si ambos usan la misma llave: las dos
-transacciones piden el mismo nonce y una queda huérfana.
+**No corras el ESP32 y `cast send` al mismo tiempo.** `via-validator` y el ESP32 son **la misma
+cuenta** (`0x10cBc81e…`): la llave que importaste sigue estando también en `config.h`, porque el
+firmware la necesita ahí. Si los dos firman a la vez piden el mismo nonce y una transacción queda
+huérfana — se manifiesta como "no pasó nada", sin ningún error visible.
 
 **El simulador no firma transacciones.** No tiene con qué — la firma la hace Web3E en el ESP32. Por
 eso imprime el `cast send` en vez de enviarlo.
