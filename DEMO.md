@@ -120,7 +120,12 @@ winget install --id Cloudflare.cloudflared
 cloudflared tunnel --url http://localhost:3000
 ```
 
-Te imprime una URL `https://…trycloudflare.com`.
+Te imprime una URL `https://…trycloudflare.com`. **Dejá esa terminal abierta**: si la cerrás muere el
+túnel. Con quick tunnels la URL cambia en cada arranque, así que no sirve guardarla.
+
+> Justo después de instalarlo vas a ver `'cloudflared' no se reconoce como nombre de un cmdlet` —
+> `winget` no refresca el PATH de las terminales ya abiertas. Abrí una terminal nueva, o usá la ruta
+> completa: `& "C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --url http://localhost:3000`
 
 **ngrok** — alternativa, pero requiere registrarse y configurar un authtoken:
 
