@@ -27,13 +27,17 @@ app.get("/nonce/:validator", async (req, res) => {
 // Recibe la intención de cobro firmada (EIP-712) por el validador y la retransmite
 // on-chain pagando el gas en feeCurrency (USDm) en vez de CELO nativo.
 app.post("/collect-fare", async (req, res) => {
-  const { user, busId, zoneId, nonce, signature } = req.body ?? {};
+  const { user, busId, zoneId, originZone, destinationZone, durationSeconds, nonce, signature } =
+    req.body ?? {};
 
   if (
     !isAddress(user) ||
     !isHex(signature) ||
     !Number.isInteger(busId) ||
     !Number.isInteger(zoneId) ||
+    !Number.isInteger(originZone) ||
+    !Number.isInteger(destinationZone) ||
+    !Number.isInteger(durationSeconds) ||
     !Number.isInteger(nonce)
   ) {
     return res.status(400).json({ error: "payload invalido" });
@@ -43,7 +47,16 @@ app.post("/collect-fare", async (req, res) => {
     const data = encodeFunctionData({
       abi: operatorAbi,
       functionName: "collectFareWithSig",
-      args: [user, BigInt(busId), BigInt(zoneId), BigInt(nonce), signature],
+      args: [
+        user,
+        BigInt(busId),
+        BigInt(zoneId),
+        BigInt(originZone),
+        BigInt(destinationZone),
+        BigInt(durationSeconds),
+        BigInt(nonce),
+        signature,
+      ],
     });
 
     const hash = await walletClient.sendTransaction({

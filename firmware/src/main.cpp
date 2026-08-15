@@ -1,12 +1,20 @@
 /**
  * @file main.cpp
- * @brief Firmware del validador fisico de Via Network (ESP32 + PN532).
+ * @brief Firmware del validador fisico de Via Network (ESP32 + PN532 + GPS).
  *
- * Lee tarjetas RFID/Mifare y cobra el pasaje llamando a `VIA_Operator.collectFare(address,uint256,uint256)`
- * on-chain. Usa la libreria Web3E unicamente para criptografia offline (codificacion ABI y firma de la
+ * Detecta la zona del corredor por GPS, lee tarjetas RFID/Mifare, lleva el estado tap-in/tap-out de
+ * cada pasajero y cobra el tramo recorrido llamando a
+ * `VIA_Operator.collectFare(address,uint256,uint256)` on-chain.
+ *
+ * Usa la libreria Web3E unicamente para criptografia offline (codificacion ABI y firma de la
  * transaccion) — el transporte JSON-RPC es un cliente HTTP propio (`rpcCall`), porque los metodos
  * `Web3::Eth*()` de Web3E son inutilizables aqui: fuerzan TLS (Anvil habla HTTP plano) y resuelven el
  * host desde una tabla fija sin entrada para chain 31337 ni para Celo. Ver CLAUDE.md para el detalle.
+ *
+ * @note La logica de negocio (parseo NMEA, geocercas, tarifa, maquina tap-in/tap-out) NO vive aqui:
+ * esta en lib/via_core, que compila igual en el ESP32 y en el PC. El simulador de escritorio
+ * (firmware/sim) enlaza esos mismos archivos, asi que lo que se prueba en el PC es este mismo
+ * codigo y no una reimplementacion. Ver firmware/SIMULATION.md.
  *
  * @note Llama collectFare() directamente (paga su propio gas en CELO nativo); todavia no firma el
  * mensaje EIP-712 para el flujo de relayer (`collectFareWithSig`) — ver "Known gap" en CLAUDE.md.
@@ -17,7 +25,6 @@
 #define USBCON // Truco opcional para ciertos entornos, pero el de abajo es el vital
 typedef uint8_t arduino_byte;
 #define byte arduino_byte
-#include <Adafruit_PN532.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <Web3.h>
@@ -25,17 +32,24 @@ typedef uint8_t arduino_byte;
 #include <HTTPClient.h>
 #include <string>
 
-#include <Wire.h>
 #include "config.h"
+
+// --- Nucleo portable, compartido con el simulador de escritorio ---
+#include "via_card_reader.h"
+#include "via_fare.h"
+#include "via_gps_source.h"
+#include "via_hal_config.h"
+#include "via_pins.h"
+#include "via_trip.h"
+#include "via_zones.h"
 
 using std::string;
 
-#define I2C_SDA 21
-#define I2C_SCL 22
+/** @brief Ultima zona conocida del bus (VIA_ZONE_UNKNOWN mientras va en transito). */
+static uint8_t g_currentZone = VIA_ZONE_UNKNOWN;
 
-#define LED_INTERNO 2
-
-Adafruit_PN532 nfc(I2C_SDA, I2C_SCL);
+/** @brief Ultima posicion valida recibida del GPS. */
+static GpsFix g_lastFix = {};
 
 /**
  * @brief Detecta si un valor de config.h quedo con el placeholder de config.example.h sin rellenar.
@@ -127,71 +141,6 @@ String extractQuotedJsonField(const String& json, const char* field, int searchF
 
   return json.substring(firstQuote + 1, secondQuote);
 }
-
-/**
- * @brief Arranque del validador: valida config.h, inicializa el lector PN532 y conecta al Wi-Fi.
- * @dev Si la configuracion es invalida o el PN532 no responde, se queda en un loop infinito
- * parpadeando el LED en vez de continuar — es intencional, no tiene sentido operar sin lector NFC.
- */
-void setup(void) {
-
-  Serial.begin(115200);
-
-  // Configurar el pin del LED como salida
-  pinMode(LED_INTERNO, OUTPUT);
-  digitalWrite(LED_INTERNO, LOW); // Aseguramos que arranque apagado
-
-  if (!validateConfig()) {
-    Serial.println("[CONFIG ERROR] Corrige src/config.h y reinicia.");
-    while (1) {
-      digitalWrite(LED_INTERNO, HIGH);
-      delay(500);
-      digitalWrite(LED_INTERNO, LOW);
-      delay(500);
-    }
-  }
-
-  // 1. Inicializar el bus I2C para el PN532 usando los pines del ESP32-CAM
-  Serial.println("Configurando pines I2C para el lector NFC...");
-  Wire.begin(I2C_SDA, I2C_SCL);
-
-  // 2. Arrancar el lector NFC
-  nfc.begin();
-  uint32_t versiondata = nfc.getFirmwareVersion();
-  if (!versiondata) {
-    Serial.println("Error crítico: No se encontró el lector PN532. Revisa conexiones.");
-    while (1); // Detiene la ejecución si el hardware no responde
-  }
-  
-  // Configurar el PN532 para leer tarjetas
-  nfc.SAMConfig();
-  Serial.println("Lector PN532 inicializado correctamente.");
-
-  // 3. Conectar a la red Wi-Fi
-  Serial.print("Conectando a Wi-Fi");
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  
-  while (WiFi.status() != WL_CONNECTED) {
-     digitalWrite(LED_INTERNO, HIGH); // Enciende el LED
-    delay(100);
-    digitalWrite(LED_INTERNO, LOW);  // Apaga el LED
-    delay(100);
-    Serial.print(".");
-  }
-  Serial.println("\n¡Conectado con éxito a la red!");
-  Serial.print("Dirección IP del validador: ");
-  Serial.println(WiFi.localIP());
-  
-  Serial.println("Validador listo y esperando tarjetas Mifare...");
-  
-
-  digitalWrite(LED_INTERNO, HIGH); 
-  delay(4000);
-  digitalWrite(LED_INTERNO, LOW);
-
-  Serial.println("\nConectado con éxito!");
-}
-
 
 // Web3E se usa para ABI + firmado; el RPC se hace por HTTP directo al host configurado.
 Web3 web3(CHAIN_ID);
@@ -376,13 +325,15 @@ bool getNonceAndGasPrice(const String& fromAddress, uint32_t& nonceOut, unsigned
  * @brief Cobra un pasaje llamando a VIA_Operator.collectFare(address,uint256,uint256) directamente.
  * @dev El propio ESP32 firma la transaccion (legacy, EIP-155) y paga su gas en CELO nativo — requiere
  * que su direccion (derivada de PRIVATE_KEY) tenga VALIDATOR_ROLE otorgado en el contrato.
- * @note Los prints "[DEBUG] data/signedTx" quedaron de instrumentacion para diagnosticar un bug de
- * codificacion RLP en Web3E (ver CLAUDE.md); se pueden quitar una vez se confirme que ya no hacen falta.
  * @param userAddress Direccion (con 0x) del pasajero a quien se le descuenta el pasaje.
  * @param busId Identificador del bus que realiza el cobro.
- * @param zoneId Zona tarifaria del viaje (debe existir en VIA_Operator.getZonePrice).
+ * @param zoneId Id de TARIFA del tramo recorrido (ver viaFareTariffId), no el id de zona geografica.
+ * @param originZone Zona del corredor donde el pasajero hizo tap-in.
+ * @param destinationZone Zona donde hizo tap-out.
+ * @param durationSeconds Duracion del viaje medida por el validador.
  */
-void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId) {
+void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId, uint256_t originZone,
+                 uint256_t destinationZone, uint256_t durationSeconds) {
     Serial.println("\n==========================================");
     Serial.println("COBRO DE PASAJE - VIA NETWORK");
     Serial.println("==========================================");
@@ -410,7 +361,11 @@ void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId) {
 
     Serial.println("[Web3] Firmando transacción...");
     string user(userAddress);
-    string data = contract.SetupContractData("collectFare(address,uint256,uint256)", &user, &busId, &zoneId);
+    // Los tres campos nuevos van como uint256 y no como uint8/uint32: en la codificacion ABI ocupan
+    // 32 bytes igual (tambien en los datos del evento, asi que no ahorrarian gas), y de esta forma
+    // Web3E los codifica con el mismo tipo que ya maneja, sin conversiones a medida.
+    string data = contract.SetupContractData("collectFare(address,uint256,uint256,uint256,uint256,uint256)", &user,
+                                             &busId, &zoneId, &originZone, &destinationZone, &durationSeconds);
 
     string to(CONTRACT_ADDRESS);
     uint256_t value = 0;
@@ -420,63 +375,239 @@ void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId) {
       signedTx = "0x" + signedTx;
     }
 
-    Serial.print("[DEBUG] data: ");
-    Serial.println(data.c_str());
-    Serial.print("[DEBUG] signedTx: ");
-    Serial.println(signedTx.c_str());
-
     Serial.println("[Web3] Enviando transacción raw al RPC...");
     String tx_hash;
     const String params = String("[\"") + signedTx.c_str() + "\"]";
     bool sent = rpcCall("eth_sendRawTransaction", params, tx_hash);
 
-    // 5. Procesar el resultado devuelto por Anvil a través del túnel
     if (sent && tx_hash.length() > 0 && tx_hash != "0x0000000000000000000000000000000000000000000000000000000000000000") {
-        Serial.print("[ÉXITO] Transacción procesada por el bloque. Tx Hash: ");
-      Serial.println(tx_hash);
+        Serial.print("[ÉXITO] Transacción enviada. Tx Hash: ");
+        Serial.println(tx_hash);
+        // OJO: que el RPC acepte la transaccion NO garantiza que se mine (ver la nota de GAS_PRICE
+        // en CLAUDE.md). Para confirmar de verdad hay que consultar el recibo o el nonce.
 
-        // Simulación visual de éxito en el hardware
-        digitalWrite(LED_INTERNO, HIGH);
+        digitalWrite(VIA_PIN_LED, HIGH);
         delay(1000);
-        digitalWrite(LED_INTERNO, LOW);
+        digitalWrite(VIA_PIN_LED, LOW);
     } else {
         Serial.println("[ERROR] La transacción fue rechazada por la EVM o falló el túnel.");
     }
-    
+
     Serial.println("==========================================");
 }
 
+/**
+ * @brief Imprime por Serial el resultado de un tap y, si corresponde, dispara el cobro on-chain.
+ * @param ev Evento devuelto por viaTripHandleTap().
+ */
+void handleTripEvent(const TripEvent& ev) {
+  char hex[VIA_CARD_UID_HEX_LEN];
+  viaCardUidToHex(ev.uid, hex, sizeof(hex));
 
+  switch (ev.kind) {
+    case VIA_TRIP_TAP_IN:
+      Serial.printf("[TAP-IN] Tarjeta %s en zona %u (%s). Viaje abierto.\n",
+                    hex, (unsigned)ev.originZone, viaZoneName(ev.originZone));
+      digitalWrite(VIA_PIN_LED, HIGH);
+      delay(150);
+      digitalWrite(VIA_PIN_LED, LOW);
+      break;
+
+    case VIA_TRIP_TAP_OUT:
+      Serial.printf("[TAP-OUT] Tarjeta %s: %s -> %s (%s) = $%u COP, tarifa %u, %u min\n",
+                    hex,
+                    viaZoneName(ev.originZone),
+                    viaZoneName(ev.destinationZone),
+                    viaTariffName(ev.tariffId),
+                    (unsigned)ev.fareCop,
+                    (unsigned)ev.tariffId,
+                    (unsigned)(ev.durationSeconds / 60));
+      collectFare(ev.wallet,
+                  (uint256_t)BUS_ID,
+                  (uint256_t)ev.tariffId,
+                  (uint256_t)ev.originZone,
+                  (uint256_t)ev.destinationZone,
+                  (uint256_t)ev.durationSeconds);
+      break;
+
+    case VIA_TRIP_REJECTED:
+      Serial.printf("[TAP RECHAZADO] Tarjeta %s: %s\n", hex, viaTripReasonText(ev.reason));
+      break;
+  }
+}
+
+#if VIA_SIMULATED_CARD || VIA_SIMULATED_GPS
+/**
+ * @brief Consola por Serial para manejar la simulacion desde el monitor de PlatformIO.
+ * @dev Solo se compila en los builds simulados. Permite disparar taps y avanzar el recorrido a mano
+ * escribiendo comandos en `pio device monitor`, igual que en el simulador de escritorio.
+ */
+void pollSerialConsole() {
+  if (Serial.available() <= 0) {
+    return;
+  }
+
+  String cmd = Serial.readStringUntil('\n');
+  cmd.trim();
+  if (cmd.length() == 0) {
+    return;
+  }
+
+#if VIA_SIMULATED_CARD
+  if (cmd == "t" || cmd == "tap") {
+    viaSimTriggerTap();
+    Serial.println("[SIM] Tap disparado (tarjeta rotativa).");
+    return;
+  }
+  if (cmd.length() == 2 && cmd[0] == 't' && cmd[1] >= '1' && cmd[1] <= '9') {
+    const uint8_t index = (uint8_t)(cmd[1] - '1');
+    if (index < VIA_SIM_CARD_COUNT) {
+      viaSimTriggerTapForUid(index);
+      Serial.printf("[SIM] Tap disparado (tarjeta %u).\n", (unsigned)(index + 1));
+    } else {
+      Serial.printf("[SIM] Solo hay %u tarjetas de prueba.\n", (unsigned)VIA_SIM_CARD_COUNT);
+    }
+    return;
+  }
+#endif
+
+#if VIA_SIMULATED_GPS
+  if (cmd == "n" || cmd == "next") {
+    if (!viaSimGpsAdvance()) {
+      Serial.println("[SIM] El recorrido ya termino. Usa 'r' para reiniciarlo.");
+    }
+    return;
+  }
+  if (cmd == "r" || cmd == "reset") {
+    viaSimGpsReset();
+    viaTripReset();
+    Serial.println("[SIM] Recorrido y viajes reiniciados.");
+    return;
+  }
+#endif
+
+  if (cmd == "s" || cmd == "status") {
+    Serial.printf("[SIM] Zona actual: %u (%s) | pasajeros a bordo: %u\n",
+                  (unsigned)g_currentZone,
+                  viaZoneName(g_currentZone),
+                  (unsigned)viaTripOpenCount());
+    return;
+  }
+
+  Serial.println("[SIM] Comandos: t / t1..t3 (tap), n (avanzar GPS), r (reiniciar), s (estado)");
+}
+#endif // VIA_SIMULATED_CARD || VIA_SIMULATED_GPS
 
 /**
- * @brief Bucle principal: escanea tarjetas Mifare y dispara un cobro cuando detecta una.
- * @dev El mapeo UID -> direccion de pasajero todavia es un valor fijo de prueba (ver comentario abajo);
- * falta implementar el mapeo real tarjeta -> wallet.
+ * @brief Arranque del validador: valida config.h, inicializa lector y GPS, y conecta al Wi-Fi.
+ * @dev Si la configuracion es invalida o el lector no responde, se queda en un loop infinito
+ * parpadeando el LED en vez de continuar — es intencional, no tiene sentido operar sin lector.
+ */
+void setup(void) {
+  Serial.begin(115200);
+
+  pinMode(VIA_PIN_LED, OUTPUT);
+  digitalWrite(VIA_PIN_LED, LOW);
+
+  if (!validateConfig()) {
+    Serial.println("[CONFIG ERROR] Corrige src/config.h y reinicia.");
+    while (1) {
+      digitalWrite(VIA_PIN_LED, HIGH);
+      delay(500);
+      digitalWrite(VIA_PIN_LED, LOW);
+      delay(500);
+    }
+  }
+
+#if VIA_SIMULATED_CARD
+  Serial.println("[SIM] Lector de tarjetas SIMULADO (ver via_hal_config.h).");
+#endif
+#if VIA_SIMULATED_GPS
+  Serial.println("[SIM] GPS SIMULADO: recorrido Portal Norte -> Chia -> Cajica -> Tabio.");
+#endif
+
+  Serial.println("Inicializando lector de tarjetas...");
+  if (!viaCardBegin()) {
+    Serial.println("Error crítico: el lector no respondió. Revisa conexiones.");
+    while (1) {
+      digitalWrite(VIA_PIN_LED, HIGH);
+      delay(200);
+      digitalWrite(VIA_PIN_LED, LOW);
+      delay(200);
+    }
+  }
+  Serial.println("Lector inicializado correctamente.");
+
+  Serial.println("Inicializando GPS...");
+  if (!viaGpsBegin()) {
+    Serial.println("[ADVERTENCIA] El GPS no arrancó; sin zona no se pueden cobrar tramos.");
+  }
+
+  viaTripReset();
+
+  Serial.print("Conectando a Wi-Fi");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    digitalWrite(VIA_PIN_LED, HIGH);
+    delay(100);
+    digitalWrite(VIA_PIN_LED, LOW);
+    delay(100);
+    Serial.print(".");
+  }
+  Serial.println("\n¡Conectado con éxito a la red!");
+  Serial.print("Dirección IP del validador: ");
+  Serial.println(WiFi.localIP());
+
+  Serial.println("Validador listo. Esperando posición GPS y tarjetas...");
+
+  digitalWrite(VIA_PIN_LED, HIGH);
+  delay(1000);
+  digitalWrite(VIA_PIN_LED, LOW);
+}
+
+/**
+ * @brief Bucle principal: actualiza la zona por GPS, escanea tarjetas y procesa tap-in/tap-out.
+ * @dev Ni esta funcion ni handleTripEvent() saben si el UID y la posicion vienen del hardware o de
+ * la simulacion — esa decision la toma el enlazador segun los flags de via_hal_config.h.
  */
 void loop(void) {
-  uint8_t success;
-  uint8_t userId[] = { 0, 0, 0, 0, 0, 0, 0 }; 
-  uint8_t userIdLength;
+  // 1. Actualizar la posicion. No bloquea: si no hay sentencia nueva, sigue de largo.
+  // La zona se asigna por cercania (viaZoneNearest), no por geocerca: en cualquier punto de la ruta
+  // hay una zona tarifaria valida, para que un pasajero que sube entre municipios pueda pagar.
+  GpsFix fix;
+  if (viaGpsReadFix(fix)) {
+    g_lastFix = fix;
+    double distanceM = -1.0;
+    const ZoneRef* nearest = viaZoneNearest(fix.pos, &distanceM);
+    const uint8_t zone = (nearest != nullptr) ? nearest->id : VIA_ZONE_UNKNOWN;
 
-  // Buscar tarjetas NFC
-  success = nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, userId, &userIdLength);
+    if (zone != g_currentZone) {
+      if (zone == VIA_ZONE_UNKNOWN) {
+        Serial.printf("[GPS] Posición fuera del corredor (%.4f, %.4f): no se puede cobrar.\n",
+                      fix.pos.lat, fix.pos.lon);
+      } else if (distanceM <= VIA_ZONE_GEOFENCE_RADIUS_M) {
+        Serial.printf("[GPS] En zona %u (%s) — %.4f, %.4f\n",
+                      (unsigned)zone, viaZoneName(zone), fix.pos.lat, fix.pos.lon);
+      } else {
+        Serial.printf("[GPS] Zona tarifaria %u (%s), a %.1f km — %.4f, %.4f\n",
+                      (unsigned)zone, viaZoneName(zone), distanceM / 1000.0,
+                      fix.pos.lat, fix.pos.lon);
+      }
+      g_currentZone = zone;
+    }
+  }
 
-  if (success) {
-    Serial.println("¡Pasajero detectado!");
-    
-    // En el futuro, mapearemos este UID a una dirección real del pasajero.
-    // Wallet real de MiniPay del pasajero de prueba (no la de MetaMask/deployer, para probar el
-    // approve() real hecho desde la MiniApp, no por CLI).
-    const char* direccionPasajero = "0x0c3eF153D16a760e1C6a9A2c1223b0058e3332D7";
+#if VIA_SIMULATED_CARD || VIA_SIMULATED_GPS
+  // 2. Comandos de simulacion por Serial (solo en builds simulados).
+  pollSerialConsole();
+#endif
 
-    // Bus y zona de prueba (ver VIA_Operator.getZonePrice — zona 1 = Urbano).
-    uint256_t busId = BUS_ID;
-    uint256_t zoneId = ZONE_ID;
-
-    // Disparar el cobro en la Blockchain
-    collectFare(direccionPasajero, busId, zoneId);
-    
-    delay(3000); // Pausa para evitar cobros dobles accidentales
-    Serial.println("\nEsperando siguiente pasajero...");
+  // 3. Leer tarjeta y procesar el tap.
+  CardUid uid;
+  if (viaReadCardUID(uid)) {
+    TripEvent ev;
+    viaTripHandleTap(uid, g_currentZone, millis(), ev);
+    handleTripEvent(ev);
   }
 }

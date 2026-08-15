@@ -26,9 +26,12 @@ const unsigned long long GAS_PRICE = 20000000000ULL; // 20 Gwei
 const uint32_t GAS_LIMIT = 210000;
 
 // ==========================================
-// 4. IDENTIDAD DEL VALIDADOR (bus/zona de prueba)
+// 4. IDENTIDAD DEL VALIDADOR
 // ==========================================
 const uint32_t BUS_ID = 101;
-const uint32_t ZONE_ID = 1;
+
+// NOTA: ya no hay ZONE_ID fijo. La zona la determina el GPS (lib/via_core/via_zones.h) y la tarifa
+// sale del par origen-destino del viaje (lib/via_core/via_fare.h), asi que el `zoneId` que recibe
+// collectFare() se calcula en cada tap-out en vez de estar cableado en la configuracion.
 
 #endif
