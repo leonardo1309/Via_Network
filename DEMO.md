@@ -94,10 +94,18 @@ quedó algo mal.
 **Build de producción, nunca `npm run dev`** — el dev server de Next rompe el re-render de React
 dentro del WebView de MiniPay (la UI se congela en el primer estado).
 
+Desde la raíz del repo. El `--prefix frontend` es importante: el `package.json` está en `frontend/`,
+no en la raíz (este repo tiene cuatro subproyectos sin build system compartido), y sin eso npm falla
+con `ENOENT: no such file or directory, open '...\VIA Network\package.json'`.
+
 ```powershell
-cd "C:\Users\ASUS\Documents\VIA Network\frontend"
-npm run build
-npm run start
+npm --prefix frontend run build
+```
+
+Cuando termine (~90 s, la mayor parte es TypeScript):
+
+```powershell
+npm --prefix frontend run start
 ```
 
 En otra terminal PowerShell:
@@ -105,6 +113,9 @@ En otra terminal PowerShell:
 ```powershell
 npx ngrok http 3000
 ```
+
+> Si `start` falla con `EADDRINUSE`, tenés algo más en el puerto 3000 — normalmente un `npm run dev`
+> olvidado. Usá otro puerto con `$env:PORT=3001` antes del `start`, y apuntá ngrok ahí.
 
 Abrí la URL HTTPS **dentro de MiniPay**: Settings → About → tocar "Version" 7 veces → Developer
 Settings → Load Test Page.
