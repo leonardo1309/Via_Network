@@ -10,28 +10,24 @@ dentro de MiniPay.
 
 ---
 
-## Estado verificado
+## Hay que redesplegar
 
-Casi todo ya está en su lugar en Celo Sepolia:
+El recibo del pasajero ahora lleva **trayecto y duración**, y eso cambió la forma del contrato:
 
-| Cosa | Estado |
-|---|---|
-| `VIA_Operator` desplegado | ✅ `0x26a2415c371671069AA30a00B292c5432B0885eb` |
-| Admin del contrato | ✅ `0x9875f61e…` — keystore `via-admin` (13.25 CELO) |
-| Validador tiene `VALIDATOR_ROLE` | ✅ `0x10cBc81e…` (0.473 CELO) |
-| Pasajero: saldo COPm | ✅ 4.500 |
-| Pasajero: USDm para la red fee | ✅ 0.497 |
-| Pasajero: allowance al operador | ✅ 13.500 COPm |
-| `frontend/.env.local` | ✅ apunta al operador correcto, con `DEPLOY_BLOCK` |
-| `zoneId 1` (fracción) = 1500 | ✅ ya correcto |
-| **`zoneId` 2, 3 y 4** | ❌ **lo único que falta** |
+```solidity
+event FarePaid(user, amount, busId, zoneId, originZone, destinationZone, durationSeconds, timestamp);
+function collectFare(user, busId, zoneId, originZone, destinationZone, durationSeconds);
+```
 
-El contrato se desplegó antes de que el constructor tuviera las 4 tarifas, y cambiar el constructor
-no actualiza una instancia existente. Hoy tiene `zonePrice(2) = 5200` y las tarifas 3 y 4 en cero,
-así que un tramo Chía→Tabio revertiría con `VIA_Operator__ZonaNoConfigurada`.
+El contrato que estaba vivo (`0x26a2415c…`) tiene la firma vieja de 3 argumentos y emite el evento
+sin trayecto. Un contrato desplegado es inmutable: no se le pueden agregar campos a un evento ni
+parámetros a una función. **Así que hay que desplegar uno nuevo.**
 
-**Se arregla con 3 `setZonePrice()`, sin redesplegar.** Conviene mucho no redesplegar: mantenés la
-dirección, el allowance que el pasajero ya dio, y la configuración del frontend.
+Lo bueno: el constructor ya trae las 4 tarifas, así que el despliegue nuevo **no necesita ningún
+`setZonePrice`**.
+
+Lo que cuesta: el pasajero pierde el allowance (era para la dirección vieja) y hay que rehacer el
+build del frontend. Ambas cosas están en los pasos de abajo.
 
 ---
 
@@ -53,9 +49,9 @@ control total del contrato.
 
 ## Paso 0 — Importar la llave del validador (WSL)
 
-El admin ya lo tenés en `via-admin`. Falta tener la del validador a mano para firmar los cobros —
-esa cuenta **ya tiene `VALIDATOR_ROLE`** y 0.473 CELO para su propio gas, así que no hay que
-otorgar ningún rol:
+El admin ya lo tenés en `via-admin`. Falta tener la del validador a mano para firmar los cobros; el
+script del paso 1 le va a otorgar `VALIDATOR_ROLE` en el contrato nuevo. Tiene 0.47 CELO para su
+propio gas:
 
 ```bash
 cast wallet import via-validator --interactive
@@ -72,20 +68,30 @@ cast wallet address --account via-validator
 
 ---
 
-## Paso 1 — Alinear las tarifas, como admin (WSL)
+## Paso 1 — Redesplegar (WSL)
 
-Un comando. Te muestra las tarifas actuales, pide confirmación, y **solo manda transacción para las
-que no coincidan** (la 1 ya está bien, así que son 3):
+Un comando. Te muestra qué va a hacer, pide confirmación, y después despliega, otorga el rol y deja
+el frontend y el firmware apuntando al contrato nuevo:
 
 ```bash
-cd "/mnt/c/Users/ASUS/Documents/VIA Network" && bash scripts/align-tariffs.sh --account via-admin
+cd "/mnt/c/Users/ASUS/Documents/VIA Network" && bash scripts/redeploy-sepolia.sh --account via-admin --sender 0x9875f61e3f3bd6f66720b381b245b5d86668886e --validator 0x10cBc81e290C803Db2d96A3b6230147B38c2493F
 ```
 
-Te va a pedir la contraseña una vez por transacción. Al final verifica las 4 tarifas y te dice si
-quedó algo mal.
+El script hace:
 
-> Sin `--grant-validator`: no queremos darle `VALIDATOR_ROLE` al admin. El cobro lo va a firmar
-> `via-validator`, que ya tiene el rol.
+1. `forge script script/Deploy.s.sol --broadcast --verify` (las 4 tarifas vienen en el constructor)
+2. `grantRole(VALIDATOR_ROLE, 0x10cBc81e…)` — al **validador**, no al admin — y verifica que quedó
+3. reescribe `NEXT_PUBLIC_OPERATOR_ADDRESS` y `NEXT_PUBLIC_DEPLOY_BLOCK` en `frontend/.env.local`
+4. reescribe el `CONTRACT_ADDRESS` del **perfil testnet** en `firmware/src/config.h`
+   (el del perfil Anvil no lo toca)
+
+Anotá la dirección nueva que imprime al final.
+
+> Si la verificación en Blockscout falla (a veces el explorador tarda), agregá `--no-verify`. El
+> contrato queda desplegado igual, solo sin código fuente publicado.
+
+> `scripts/align-tariffs.sh` sigue existiendo para alinear las tarifas de un contrato **ya**
+> desplegado, pero acá no hace falta: el constructor las trae.
 
 ---
 
@@ -148,16 +154,22 @@ choco install ngrok
 Abrí la URL HTTPS **dentro de MiniPay**: Settings → About → tocar "Version" 7 veces → Developer
 Settings → Load Test Page.
 
-Deberías ver el saldo (4.500 COPm) y los pasajes restantes. **No hace falta volver a recargar**: el
-allowance de 13.500 COPm sigue vigente porque el contrato no cambió de dirección.
+**Tocá "recargar"** (por ejemplo `+$20.000`). El allowance viejo apuntaba al contrato anterior y no
+sirve para el nuevo; sin esto el cobro revierte por allowance insuficiente.
+
+La recarga se expresa en pesos, no en número de pasajes: con tarifas de $1.500 a $5.000 según el
+tramo, un contador de "pasajes" dependería de cuál viaje hagas. Arriba ves **Disponible para
+viajar**, que es el menor entre lo que aprobaste y lo que realmente tenés.
 
 ---
 
 ## Paso 3 — Simular el recorrido y el tap (PowerShell)
 
+Usá la dirección nueva que imprimió el paso 1:
+
 ```powershell
 cd "C:\Users\ASUS\Documents\VIA Network\firmware\sim"
-.\build_sim.ps1 -- --operator 0x26a2415c371671069AA30a00B292c5432B0885eb --account via-validator
+.\build_sim.ps1 -- --operator <NUEVA> --account via-validator
 ```
 
 Se abre la consola del validador. La secuencia exacta:
@@ -176,15 +188,19 @@ En el tap-out imprime el cobro y el comando exacto para ejecutarlo:
 
 ```
   TAP-OUT  tarjeta 04:A2:B3:C1  en ZONA 4 (Tabio)
-           tramo  Chia -> Tabio  (2 bandas)
+           tramo  Chia -> Tabio  (2 bandas)  ·  18 min
            TARIFA $4000 COP   (tarifa on-chain zoneId=3)
 
            --- Para cobrarlo de verdad, pega esto en la terminal (WSL): ---
-           cast send 0x26a2415c371671069AA30a00B292c5432B0885eb \
-             "collectFare(address,uint256,uint256)" \
-             0x0c3eF153D16a760e1C6a9A2c1223b0058e3332D7 101 3 \
+           cast send <NUEVA> \
+             "collectFare(address,uint256,uint256,uint256,uint256,uint256)" \
+             0x0c3eF153D16a760e1C6a9A2c1223b0058e3332D7 101 3 2 4 1080 \
              --rpc-url celo_sepolia --account via-validator
 ```
+
+Los tres últimos argumentos son el recibo: zona de origen (2 = Chía), destino (4 = Tabio) y
+duración en segundos. Son los que permiten que la MiniApp muestre el trayecto en vez de solo la
+tarifa.
 
 Lo firma **`via-validator`**, no el admin: `collectFare` es `onlyRole(VALIDATOR_ROLE)`.
 
@@ -199,8 +215,13 @@ Lo firma **`via-validator`**, no el admin: `collectFare` es `onlyRole(VALIDATOR_
 
 Pegá el comando que imprimió el simulador. Después:
 
-- **En la MiniApp**: en ~3 segundos (hace polling) aparece el pasaje en el historial —
-  `Bus 101 · Zona 3`, monto `4.000`. El saldo baja de 4.500 a 500 COPm.
+- **En la MiniApp**: en ~3 segundos (hace polling) aparece el pasaje en el historial, agrupado bajo
+  "Hoy":
+
+  ```
+  Chia → Tabio                      -$4.000
+  08:24 a. m. · 18 min · 2 bandas · Bus 101
+  ```
 - **En el explorador**: buscá el hash en
   [celo-sepolia.blockscout.com](https://celo-sepolia.blockscout.com) y vas a ver el evento
   `FarePaid` más el `Transfer` de COPm del pasajero a la tesorería.
@@ -209,15 +230,16 @@ Pegá el comando que imprimió el simulador. Después:
 
 ## Cosas que te van a morder (verificadas, no hipotéticas)
 
-**Saldo para un solo viaje.** El pasajero tiene 4.500 COPm y el viaje Chía→Tabio cuesta 4.000.
-Alcanza para **una sola** corrida. Para repetir hace falta más COPm — swap en
-[v2-app.mento.org](https://v2-app.mento.org) (la v3 casi no tiene liquidez en testnet).
+**El allowance limita antes que el saldo.** El cobro se topa con el menor de los dos. La MiniApp
+muestra "Disponible para viajar" con ese mínimo justamente para que no sorprenda, pero si ves saldo
+de sobra y aun así el cobro revierte, casi siempre es el allowance: recargá otra vez.
 
-**El contador de "pasajes restantes" es optimista.** El frontend calcula
-`allowance / getZonePrice(1)`, o sea usa siempre la tarifa más barata (1.500). Después de un viaje de
-4.000 el contador baja más de lo esperado. No rompe nada — el cobro y el historial muestran el monto
-correcto — pero el número de "pasajes" no es exacto con tarifas distintas. Es un cambio chico en
-`frontend/app/page.tsx` si querés que lo arregle.
+Para más COPm de testnet, swap en [v2-app.mento.org](https://v2-app.mento.org) (la v3 casi no tiene
+liquidez en testnet).
+
+**El historial arranca 500.000 bloques atrás, no desde el deploy.** Forno rechaza consultas de
+`eth_getLogs` con rangos grandes, así que la app barre en ventanas de 100.000 bloques y se limita a
+unos 4 días de historia (`FARES_LOOKBACK_BLOCKS` en `lib/config.ts`). Viajes más viejos no aparecen.
 
 **La tesorería es la cuenta #2 de Anvil** (`0x3C44CdDd…`, llave privada pública). En testnet da
 igual, pero antes de mainnet hay que poner la wallet real con `setTreasury()` y arreglar

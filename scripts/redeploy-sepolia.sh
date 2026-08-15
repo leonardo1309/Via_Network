@@ -17,12 +17,14 @@ set -euo pipefail
 
 ACCOUNT=""
 SENDER=""
+VALIDATOR=""
 SKIP_VERIFY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --account) ACCOUNT="$2"; shift 2 ;;
-    --sender)  SENDER="$2";  shift 2 ;;
+    --account)   ACCOUNT="$2";   shift 2 ;;
+    --sender)    SENDER="$2";    shift 2 ;;
+    --validator) VALIDATOR="$2"; shift 2 ;;
     --no-verify) SKIP_VERIFY=1; shift ;;
     -h|--help)
       sed -n '2,20p' "$0" | sed 's/^# \?//'
@@ -33,9 +35,14 @@ done
 
 if [[ -z "$ACCOUNT" || -z "$SENDER" ]]; then
   echo "Faltan argumentos. Uso:"
-  echo "  bash scripts/redeploy-sepolia.sh --account <keystore> --sender <0x...>"
+  echo "  bash scripts/redeploy-sepolia.sh --account <keystore> --sender <0x...> [--validator <0x...>]"
   exit 2
 fi
+
+# El firmante queda como admin. VALIDATOR_ROLE va a otra cuenta salvo que se pida lo contrario:
+# la llave del validador viaja dentro del bus y esta en texto plano en config.h, asi que juntarla
+# con la de admin significaria que robar el dispositivo da control total del contrato.
+VALIDATOR="${VALIDATOR:-$SENDER}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -70,6 +77,7 @@ cat <<EOF
   Firmante (sera ADMIN)  : $SENDER
   Keystore               : $ACCOUNT
   Saldo del firmante     : $BALANCE_CELO CELO
+  Validador (cobrara)    : $VALIDATOR
   Tesoreria (del .env)   : $TREASURY
 
   Tarifas que quedan grabadas en el constructor:
@@ -80,11 +88,17 @@ cat <<EOF
 
   Esto va a:
     - desplegar un contrato NUEVO (el viejo queda inservible pero intacto)
-    - darle VALIDATOR_ROLE a $SENDER
+    - darle VALIDATOR_ROLE a $VALIDATOR
     - reescribir $ENV_LOCAL y el CONTRACT_ADDRESS de testnet en $CONFIG_H
 ================================================================
 
 EOF
+
+if [[ "${VALIDATOR,,}" == "${SENDER,,}" ]]; then
+  echo "  AVISO: admin y validador son la misma cuenta. Para separarlos, pasa"
+  echo "         --validator <direccion del validador>."
+  echo ""
+fi
 
 if [[ "$TREASURY" == "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" ]]; then
   echo "  AVISO: la tesoreria es la cuenta #2 de Anvil — su llave privada es publica."
@@ -136,12 +150,12 @@ echo ">>> Contrato nuevo: $NEW_ADDR  (bloque $DEPLOY_BLOCK)"
 # 4. VALIDATOR_ROLE para el firmante
 # ---------------------------------------------------------------------------
 echo ""
-echo ">>> Otorgando VALIDATOR_ROLE a $SENDER..."
-"$CAST" send "$NEW_ADDR" "grantRole(bytes32,address)" "$VALIDATOR_ROLE" "$SENDER" \
+echo ">>> Otorgando VALIDATOR_ROLE a $VALIDATOR..."
+"$CAST" send "$NEW_ADDR" "grantRole(bytes32,address)" "$VALIDATOR_ROLE" "$VALIDATOR" \
   --rpc-url celo_sepolia --account "$ACCOUNT" >/dev/null
 
-HAS_ROLE="$("$CAST" call "$NEW_ADDR" "hasRole(bytes32,address)(bool)" "$VALIDATOR_ROLE" "$SENDER" --rpc-url celo_sepolia)"
-echo "    hasRole(VALIDATOR_ROLE, firmante) = $HAS_ROLE"
+HAS_ROLE="$("$CAST" call "$NEW_ADDR" "hasRole(bytes32,address)(bool)" "$VALIDATOR_ROLE" "$VALIDATOR" --rpc-url celo_sepolia)"
+echo "    hasRole(VALIDATOR_ROLE, validador) = $HAS_ROLE"
 if [[ "$HAS_ROLE" != "true" ]]; then
   echo "ERROR: el rol no quedo asignado; revisa la transaccion anterior."
   exit 1

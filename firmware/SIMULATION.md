@@ -166,6 +166,15 @@ En el build simulado esto ya funciona contra una tabla de 3 tarjetas de prueba
 
 ### 4. Tarifas on-chain — `src/VIA_Operator.sol`
 
+> **El contrato cambió de forma.** `collectFare` toma ahora 6 argumentos y `FarePaid` emite el
+> trayecto y la duración, para que la MiniApp muestre "Chía → Tabio · 18 min" en vez de sólo la
+> tarifa. Cualquier contrato desplegado con la firma vieja de 3 argumentos es incompatible con este
+> firmware — hay que redesplegar (`scripts/redeploy-sepolia.sh`).
+>
+> La duración sale del propio validador (`TripEvent::durationSeconds`, calculada como
+> `nowMs - boardedAtMs`). Es el único momento en que ese dato puede registrarse: el tap-in no genera
+> ninguna transacción, así que si no viaja en el cobro se pierde.
+
 El constructor ya define las 4 tarifas que espera el firmware, y
 `test_ZonePrices_MatchFirmwareFareTable` las bloquea contra la tabla de `via_fare.cpp` para que no
 vuelvan a separarse:
