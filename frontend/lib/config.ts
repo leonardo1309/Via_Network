@@ -30,10 +30,6 @@ export const FARES_LOOKBACK_BLOCKS = 500_000n;
 // Etiqueta legible de cada tarifa. El indice es el `zoneId` que emite el evento FarePaid, que es un
 // id de TARIFA (cuantas bandas recorrio el pasajero), no un lugar — debe coincidir con
 // firmware/lib/via_core/via_fare.cpp y con el constructor de VIA_Operator.
-//
-// OJO: el evento FarePaid NO trae las zonas de origen y destino, solo la tarifa resultante, asi que
-// desde aqui es imposible reconstruir "Chia -> Tabio". Mostrar el trayecto exacto requiere agregar
-// esos dos campos al evento en el contrato y redesplegar.
 export const TARIFF_LABELS: Record<string, string> = {
   "1": "Fraccion",
   "2": "1 banda",
@@ -43,6 +39,19 @@ export const TARIFF_LABELS: Record<string, string> = {
 
 export function tariffLabel(zoneId: bigint): string {
   return TARIFF_LABELS[zoneId.toString()] ?? `Tarifa ${zoneId.toString()}`;
+}
+
+// Nombres de las zonas del corredor. El indice es el id de LUGAR que emite FarePaid en
+// originZone/destinationZone — debe coincidir con VIA_ZONES de firmware/lib/via_core/via_zones.cpp.
+export const ZONE_NAMES: Record<string, string> = {
+  "1": "Portal Norte",
+  "2": "Chia",
+  "3": "Cajica",
+  "4": "Tabio",
+};
+
+export function zoneName(zoneId: bigint): string {
+  return ZONE_NAMES[zoneId.toString()] ?? `Zona ${zoneId.toString()}`;
 }
 
 // USDm — usado como feeCurrency (paga la red fee), NO como token de pasajes (ese es COPm, ver

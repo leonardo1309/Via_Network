@@ -20,6 +20,7 @@ import {
   FARES_LOOKBACK_BLOCKS,
   MINIPAY_FEE_CURRENCY,
   tariffLabel,
+  zoneName,
 } from "@/lib/config";
 import { erc20Abi, operatorAbi } from "@/lib/abi";
 import { isMiniPay, hasInjectedProvider, getWalletClient } from "@/lib/minipay";
@@ -29,6 +30,9 @@ type Fare = {
   amount: bigint;
   busId: bigint;
   zoneId: bigint;
+  originZone: bigint;
+  destinationZone: bigint;
+  durationSeconds: bigint;
   timestamp: bigint;
 };
 
@@ -50,6 +54,19 @@ const DAY_FMT = new Intl.DateTimeFormat("es-CO", { weekday: "long", day: "numeri
 /** Hora del cobro, a partir del timestamp (en segundos) del evento FarePaid. */
 function formatTime(timestamp: bigint): string {
   return TIME_FMT.format(new Date(Number(timestamp) * 1000));
+}
+
+/** Duracion del viaje en formato corto: "45 s", "18 min", "1 h 5 min". */
+function formatDuration(seconds: bigint): string {
+  const total = Number(seconds);
+  if (total < 60) return `${total} s`;
+
+  const minutes = Math.round(total / 60);
+  if (minutes < 60) return `${minutes} min`;
+
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
 /**
@@ -194,6 +211,9 @@ export default function Home() {
             amount: log.args.amount!,
             busId: log.args.busId!,
             zoneId: log.args.zoneId!,
+            originZone: log.args.originZone!,
+            destinationZone: log.args.destinationZone!,
+            durationSeconds: log.args.durationSeconds!,
             timestamp: log.args.timestamp!,
           });
         }
@@ -379,14 +399,17 @@ export default function Home() {
                   <p className="text-xs font-medium capitalize text-zinc-400">{day}</p>
                   <ul className="mt-1 divide-y divide-zinc-100 dark:divide-zinc-800">
                     {dayFares.map((fare) => (
-                      <li key={fare.txHash} className="flex items-baseline justify-between py-2">
-                        <span className="text-sm text-zinc-700 dark:text-zinc-200">
-                          {tariffLabel(fare.zoneId)}
-                          <span className="ml-2 text-xs text-zinc-400">
-                            {formatTime(fare.timestamp)} · Bus {fare.busId.toString()}
+                      <li key={fare.txHash} className="flex items-baseline justify-between gap-3 py-2">
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm text-zinc-800 dark:text-zinc-100">
+                            {zoneName(fare.originZone)} → {zoneName(fare.destinationZone)}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-zinc-400">
+                            {formatTime(fare.timestamp)} · {formatDuration(fare.durationSeconds)} ·{" "}
+                            {tariffLabel(fare.zoneId)} · Bus {fare.busId.toString()}
                           </span>
                         </span>
-                        <span className="tabular-nums text-sm font-medium text-zinc-900 dark:text-zinc-50">
+                        <span className="shrink-0 tabular-nums text-sm font-medium text-zinc-900 dark:text-zinc-50">
                           {decimals !== undefined
                             ? `-$${formatCop(fare.amount, decimals)}`
                             : fare.amount.toString()}

@@ -68,6 +68,11 @@ export const operatorAbi = [
       { name: "amount", type: "uint256", indexed: false },
       { name: "busId", type: "uint256", indexed: true },
       { name: "zoneId", type: "uint256", indexed: true },
+      // originZone/destinationZone son LUGARES del corredor; zoneId es la TARIFA que resulta de ese
+      // par. Con los tres se puede mostrar "Chia -> Tabio" en vez de solo "2 bandas".
+      { name: "originZone", type: "uint256", indexed: false },
+      { name: "destinationZone", type: "uint256", indexed: false },
+      { name: "durationSeconds", type: "uint256", indexed: false },
       { name: "timestamp", type: "uint256", indexed: false },
     ],
   },
