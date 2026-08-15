@@ -154,10 +154,23 @@ echo ">>> Otorgando VALIDATOR_ROLE a $VALIDATOR..."
 "$CAST" send "$NEW_ADDR" "grantRole(bytes32,address)" "$VALIDATOR_ROLE" "$VALIDATOR" \
   --rpc-url celo_sepolia --account "$ACCOUNT" >/dev/null
 
-HAS_ROLE="$("$CAST" call "$NEW_ADDR" "hasRole(bytes32,address)(bool)" "$VALIDATOR_ROLE" "$VALIDATOR" --rpc-url celo_sepolia)"
+# Forno esta balanceado entre varios nodos: una lectura inmediatamente despues de una escritura
+# puede caer en uno que todavia no tiene el bloque y devolver `false` aunque la transaccion ya se
+# haya minado. Se reintenta antes de dar la asignacion por fallida — sin esto el script abortaba
+# por un falso negativo y dejaba a medias la actualizacion de configuracion de abajo.
+HAS_ROLE="false"
+for attempt in 1 2 3 4 5 6; do
+  HAS_ROLE="$("$CAST" call "$NEW_ADDR" "hasRole(bytes32,address)(bool)" "$VALIDATOR_ROLE" "$VALIDATOR" --rpc-url celo_sepolia)"
+  [[ "$HAS_ROLE" == "true" ]] && break
+  echo "    (intento $attempt: el RPC aun reporta false, reintentando en 3 s)"
+  sleep 3
+done
+
 echo "    hasRole(VALIDATOR_ROLE, validador) = $HAS_ROLE"
 if [[ "$HAS_ROLE" != "true" ]]; then
-  echo "ERROR: el rol no quedo asignado; revisa la transaccion anterior."
+  echo "ERROR: el rol no quedo asignado despues de varios intentos."
+  echo "       Comproba a mano antes de repetir el despliegue — el contrato en $NEW_ADDR ya existe:"
+  echo "       cast call $NEW_ADDR \"hasRole(bytes32,address)(bool)\" $VALIDATOR_ROLE $VALIDATOR --rpc-url celo_sepolia"
   exit 1
 fi
 
