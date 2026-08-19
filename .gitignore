@@ -24,6 +24,12 @@ firmware/compile_commands.json
 relayer/node_modules/
 relayer/dist/
 
+# Backend (Node/TypeScript) — data/ es la persistencia JSON placeholder (tarjetas de pasajeros,
+# referencias de pago procesadas, cooperativas): datos reales, no van al repo.
+backend/node_modules/
+backend/dist/
+backend/data/
+
 # Local Claude Code skill symlink — points to an absolute machine-specific path;
 # the real content is committed under .agents/skills/, this just gets regenerated locally.
 .claude/
