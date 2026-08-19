@@ -184,7 +184,7 @@
     content:"";
     position:absolute;
     top:16px; left:0; right:0; height:2px;
-    background:linear-gradient(90deg, var(--teal-600), var(--teal-400) 38%, var(--line) 38%, var(--line));
+    background:linear-gradient(90deg, var(--teal-600), var(--teal-400) 20%, var(--line) 20%, var(--line));
   }
   .stop{
     position:relative;
@@ -304,7 +304,7 @@
       <div class="layer">
         <span class="idx">02 — cadena</span>
         <h3>Contratos</h3>
-        <p>Liquidación directa en COPm (stablecoin de peso colombiano de Mento) entre pasajero y operador — sin fricción cambiaria, completamente probado.</p>
+        <p>VIAN, un vale de servicio propio (no un stablecoin): el pasajero recarga en pesos por un riel tradicional, sin pasar por ningún onramp cripto. El validador quema VIAN al cobrar cada tramo, con GPS decidiendo la zona.</p>
         <div class="tags">
           <span class="tag">Solidity</span>
           <span class="tag">Foundry</span>
@@ -332,24 +332,24 @@
         <div class="stop done">
           <span class="node"></span>
           <span class="stop-label">HECHO</span>
-          <h4>Contratos y validador</h4>
-          <p><code>VIA_Operator</code> completo y probado; firmware validado end-to-end contra un ESP32 real.</p>
-        </div>
-        <div class="stop done">
-          <span class="node"></span>
-          <span class="stop-label">HECHO</span>
-          <h4>MiniApp en Celo Sepolia</h4>
-          <p>Prueba de punta a punta completada dentro de MiniPay, en la testnet vigente tras la migración de Celo a L2.</p>
+          <h4>Token VIAN, GPS y validador</h4>
+          <p><code>VIA_Operator</code> + <code>VIAN</code> probados; zona por GPS y tap-in/tap-out validados de punta a punta contra un ESP32 real.</p>
         </div>
         <div class="stop active">
           <span class="node"></span>
           <span class="stop-label">EN CURSO</span>
-          <h4>Firma EIP-712 del validador</h4>
-          <p>Path de firma off-chain para el relayer, en desarrollo.</p>
+          <h4>Recaudo del pasajero</h4>
+          <p>Evaluando Wompi vs. Movii para la recarga en pesos. El backend (registro de tarjetas, recarga, liquidación por cooperativa) ya está construido y probado contra la cadena real.</p>
         </div>
         <div class="stop pending">
           <span class="node"></span>
           <span class="stop-label">SIGUIENTE</span>
+          <h4>MiniApp actualizada a VIAN</h4>
+          <p>El frontend todavía refleja el diseño anterior (stablecoin + aprobación) — pendiente de reescribirse contra el modelo de vale de servicio.</p>
+        </div>
+        <div class="stop pending">
+          <span class="node"></span>
+          <span class="stop-label">DESPUÉS</span>
           <h4>Piloto en Cundinamarca</h4>
           <p>Primera cooperativa intermunicipal operando con el validador físico.</p>
         </div>

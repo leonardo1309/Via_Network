@@ -10,12 +10,18 @@
 ## Overview
 
 Via Network is a DePIN (Decentralized Physical Infrastructure Network) project: a physical validator
-mounted on a bus reads a passenger's RFID card and authorizes a fare charge that pulls a stablecoin
-(**COPm**, Mento's Colombian Peso stablecoin) directly from the passenger's wallet to the transport
-company's wallet — no cash, no closed-loop fare card, no custom token to manage.
+(ESP32 + PN532 RFID reader + GPS) mounted on a bus reads a passenger's RFID card, determines the
+boarding/alighting zone by GPS, and settles the fare for the segment traveled directly on-chain.
 
-The validator device signs the authorization locally: the physical tap on the reader is the source of
-truth for "this passenger, this bus, this fare," not whichever backend happens to relay the transaction.
+Passengers pay in **VIAN**, Via's own closed-loop service token (1 VIAN = 1 COP, non-transferable) —
+not a stablecoin. A passenger tops up in Colombian pesos through a conventional rail (bank transfer,
+Nequi, Bre-B...); a backend service mints VIAN to their wallet once the payment is confirmed, and the
+validator burns it on each fare. This replaced an earlier design that pulled a stablecoin (COPm)
+directly from the passenger's wallet: retail crypto onramp fees (~USD $0.88/transaction) made that
+unworkable for a $1,500–5,000 COP fare — a passenger would lose more to the onramp than the ride cost.
+
+The validator device signs the authorization locally: the physical tap is the source of truth for
+"this passenger, this bus, this fare, this trip" — not whichever backend happens to relay it.
 
 ## Table of Contents
 
@@ -23,6 +29,7 @@ truth for "this passenger, this bus, this fare," not whichever backend happens t
 - [Prerequisites](#prerequisites)
 - [Smart Contracts](#smart-contracts-foundry)
 - [Relayer](#relayer)
+- [Backend](#backend)
 - [Firmware](#firmware-esp32)
 - [Frontend](#frontend-minipay-mini-app)
 - [Networks](#networks)
@@ -31,41 +38,52 @@ truth for "this passenger, this bus, this fare," not whichever backend happens t
 
 ## Architecture
 
-The repository has four independent subprojects, each with its own toolchain:
+The repository has five independent subprojects, each with its own toolchain:
 
-| Path | Stack | Purpose |
-|---|---|---|
-| `src/`, `script/`, `test/` | Foundry / Solidity | The on-chain contract, `VIA_Operator` |
-| `firmware/` | C++ / PlatformIO / ESP32 | Physical validator firmware (ESP32 + PN532 RFID reader) |
-| `relayer/` | TypeScript / viem / Express | Pays gas on behalf of validators via Celo fee abstraction |
-| `frontend/` | Next.js / viem / TypeScript | "VIA Pay" — passenger-facing MiniPay Mini App |
+| Path                       | Stack                       | Purpose                                                          |
+| --------------------------- | --------------------------- | ----------------------------------------------------------------- |
+| `src/`, `script/`, `test/` | Foundry / Solidity          | On-chain contracts, `VIAN` (the token) + `VIA_Operator`            |
+| `firmware/`                | C++ / PlatformIO / ESP32    | Physical validator firmware (ESP32 + PN532 RFID reader + GPS)    |
+| `relayer/`                 | TypeScript / viem / Express | Pays gas on behalf of validators via Celo fee abstraction        |
+| `backend/`                 | TypeScript / viem / Express | Card registry, VIAN recharges, daily settlement to cooperatives  |
+| `frontend/`                | Next.js / viem / TypeScript | "VIA Pay" — passenger-facing MiniPay Mini App                    |
 
 ### How a fare gets collected
 
-`VIA_Operator` exposes two ways to charge a fare, both funneling into the same logic — a direct
-`transferFrom(passenger, treasury, price)` in the configured payment token (COPm). The contract never
-holds passenger funds itself.
+The validator determines the current zone by GPS (nearest-zone assignment, not a geofence — a
+passenger boarding between two towns still gets a valid fare) and runs a tap-in/tap-out state
+machine: the first tap opens a trip and records the origin zone; the second closes it, computes the
+tariff from the origin→destination pair, and charges it.
 
-1. **`collectFare(user, busId, zoneId)`** — the validator calls this directly and pays its own gas in
-   native CELO. Requires `VALIDATOR_ROLE`.
-2. **`collectFareWithSig(user, busId, zoneId, nonce, signature)`** — the validator signs an EIP-712
-   message off-chain instead of submitting a transaction; the relayer (or anyone) can relay it on-chain
-   and pay the gas — in a Celo fee-currency token (e.g. USDm), via Celo's native fee abstraction — but
-   cannot fabricate a charge the validator didn't actually sign. This is what lets a large validator
-   fleet operate without every device holding native CELO for gas.
+`VIA_Operator` exposes two ways to submit that charge, both funneling into the same logic — burning
+VIAN from the passenger. The contract never mints or moves VIAN except through these two paths.
 
-`setZonePrice`/`setTreasury` (admin-only) let fares and the receiving wallet change without a redeploy,
-and `deactivateBus` revokes a validator's role immediately if a device is lost or compromised.
+1. **`collectFare(user, busId, zoneId, originZone, destinationZone, durationSeconds)`** — the
+   validator calls this directly and pays its own gas in native CELO. Requires `VALIDATOR_ROLE`.
+2. **`collectFareWithSig(...)`** — the validator signs the same charge as an EIP-712 message
+   off-chain instead of submitting a transaction; a relayer (or anyone) can relay it on-chain and
+   pay the gas — in a Celo fee-currency token, via Celo's native fee abstraction — but cannot
+   fabricate a charge the validator didn't actually sign.
+
+If the passenger's VIAN balance doesn't cover the fare, the contract burns what's there and the
+shortfall becomes a one-time "fare loan" (`getDebt`) — the same grace mechanism TuLlave/ConectaSabana
+use. A pending loan blocks boarding again until the next recharge pays it off first; the contract
+never just reverts and strands someone who already got on the bus.
+
+`setZonePrice`/`setBusOperator` (admin-only) let fares and each bus's assigned cooperative change
+without a redeploy, and `deactivateBus` revokes a validator's role immediately if a device is lost or
+compromised. A daily cap per validator (`MAX_DAILY_FARES_PER_VALIDATOR`) bounds the damage a
+compromised validator key can do, and an unrelated per-passenger signal (`HighFrequencyUsage`) flags
+— without ever blocking — a wallet used for what looks like informal fare resale.
 
 ## Prerequisites
 
-| Tool | Used for | Install |
-|---|---|---|
-| [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`/`cast`/`anvil`) | Smart contracts | `curl -L https://foundry.paradigm.xyz \| bash && foundryup` |
-| [Node.js](https://nodejs.org/) 18+ | Relayer | — |
-| [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html) (`pio`) | Firmware | `pip install -U platformio`, or the VS Code extension |
-| [Node.js](https://nodejs.org/) 18+ | Frontend | — (same install as Relayer) |
-| [ngrok](https://ngrok.com/download) | Testing the Mini App inside MiniPay | — |
+| Tool                                                                                          | Used for                            | Install                                                     |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------- |
+| [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`/`cast`/`anvil`)   | Smart contracts                     | `curl -L https://foundry.paradigm.xyz \| bash && foundryup` |
+| [Node.js](https://nodejs.org/) 18+                                                            | Relayer, Backend, Frontend          | —                                                             |
+| [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html) (`pio`) | Firmware                            | `pip install -U platformio`, or the VS Code extension       |
+| [ngrok](https://ngrok.com/download)                                                           | Testing the Mini App inside MiniPay | —                                                             |
 
 > On Windows, Foundry and PlatformIO are commonly run from WSL / a Python virtualenv respectively — if
 > a command isn't found in your shell, check whether it was installed somewhere else before assuming
@@ -79,9 +97,12 @@ forge test -vvv          # run the test suite
 forge fmt --check        # formatting check (CI runs this)
 ```
 
-Deployment resolves the payment token and treasury per network via `script/HelperConfig.s.sol` — no
-addresses are hardcoded. Copy `.env.example` to `.env` and fill in `TREASURY_ADDRESS` (needed for
-Sepolia/Mainnet; a local Anvil deploy uses a mock token and test treasury automatically).
+Deployment (`script/Deploy.s.sol`) deploys `VIAN` and `VIA_Operator` together and wires
+`MINTER_ROLE`/`BURNER_ROLE` between them in one script — there's no external payment-token address to
+resolve per network anymore (VIAN isn't a stablecoin with a different deployment per chain; it's
+minted fresh alongside the operator every time). There's no treasury address either: fares are burned,
+not transferred, and settlement to a transport cooperative happens off-chain, in pesos — see
+[Backend](#backend).
 
 **Local (Anvil)** — `PRIVATE_KEY` in `.env` is fine here, it's just one of Anvil's well-known
 throwaway test keys with no real funds:
@@ -111,6 +132,7 @@ forge script script/Deploy.s.sol --rpc-url celo_sepolia --account via-deployer -
 
 A minimal Express + [viem](https://viem.sh) service that submits validator-signed fare charges on-chain
 and pays gas in a Celo fee-currency token instead of native CELO ([CIP-64](https://github.com/celo-org/celo-proposals/blob/master/CIPs/cip-0064.md) fee abstraction).
+Unaffected by the VIAN token change — `collectFareWithSig`'s shape didn't move.
 
 ```bash
 cd relayer
@@ -119,14 +141,46 @@ cp .env.example .env    # RELAYER_PRIVATE_KEY, RPC_URL, OPERATOR_ADDRESS, FEE_CU
 npm run dev              # tsx watch src/index.ts
 ```
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /nonce/:validator` | Next nonce a validator should sign for |
-| `POST /collect-fare` | Relays a signed `{user, busId, zoneId, nonce, signature}` fare charge |
+| Endpoint                | Purpose                                                               |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `GET /nonce/:validator` | Next nonce a validator should sign for                                |
+| `POST /collect-fare`    | Relays a signed `{user, busId, zoneId, nonce, signature}` fare charge |
+
+## Backend
+
+A small Express + viem service with three responsibilities, all reading the chain as the source of
+truth rather than keeping a parallel database of what happened:
+
+| Endpoint(s) | Purpose |
+| --- | --- |
+| `GET /cards/:uid`, `POST /cards` | Card registry — resolves a physical card UID to a passenger wallet. What the validator's `viaCardUidToWallet()` queries when it has network coverage (see Firmware); falls back to an on-card cache otherwise. |
+| `POST /webhook/recharge`, `POST /admin/recharge` | Turns a confirmed peso payment into an on-chain `recharge()` call — mints VIAN, or pays down an outstanding fare loan first if the passenger had one. |
+| `GET /settlements/:date` | Aggregates that day's `FarePaid`/`FareLoanIssued` events per cooperative, as the input for a bank transfer to each operator. The calculation only — no payout rail is wired up yet. |
+
+**The passenger-recharge collection method is still being decided — Wompi vs. Movii.** Both are
+Colombian payment rails; `POST /webhook/recharge` is implemented and verified against Wompi's real,
+documented webhook signature scheme, but isn't in production use yet (no merchant account, no
+confirmed commercial rate — a small recharge is very sensitive to a gateway's fixed per-transaction
+fee, the same problem that killed the original COPm-onramp design). Movii is being evaluated as an
+alternative: it aggregates Bre-B collection across ~218 participating entities behind one
+integration, rather than one bank/wallet at a time. `POST /admin/recharge` — an operator manually
+confirms a bank transfer and triggers the recharge, no gateway involved — is the path actually in use
+today while that decision is pending.
+
+```bash
+cd backend
+npm install
+cp .env.example .env    # RECHARGER_PRIVATE_KEY, RPC_URL, OPERATOR_ADDRESS, FEE_CURRENCY_ADDRESS, ...
+npm run dev               # tsx watch src/index.ts
+```
 
 ## Firmware (ESP32)
 
-ESP32 DevKit V1 + PN532 NFC reader (I2C). Built with [PlatformIO](https://platformio.org).
+ESP32 DevKit V1 + PN532 NFC reader (I2C) + GPS module (UART). Built with [PlatformIO](https://platformio.org).
+The core logic (NMEA parsing, zone assignment, fare table, the tap-in/tap-out state machine) lives in
+`firmware/lib/via_core/`, hardware-agnostic and shared byte-for-byte with a desktop simulator — see
+[`firmware/SIMULATION.md`](firmware/SIMULATION.md) for running the whole flow without any hardware at
+all, and for the exact list of what's still hardware-dependent.
 
 ```bash
 cd firmware
@@ -143,18 +197,28 @@ cast send <VIA_OPERATOR_ADDRESS> "grantRole(bytes32,address)" $(cast keccak "VAL
   --rpc-url <RPC_URL> --private-key <ADMIN_PRIVATE_KEY>
 ```
 
+At tap-in, the validator also checks whether the passenger has a pending fare loan (`getDebt`) before
+letting them board — first via a live `eth_call`, falling back to a cache written to the card itself
+if there's no coverage. That on-card cache requires MIFARE **DESFire** hardware (real AES
+authentication) to be trustworthy; it's deliberately left unimplemented against the current Classic
+cards rather than shipping crypto code no one could validate against real hardware — see
+`firmware/SIMULATION.md` for the reasoning and exactly what's pending.
+
 Cryptography (ABI encoding, transaction signing) is handled locally by the [Web3E](https://github.com/AlphaWallet/Web3E)
 library; JSON-RPC transport is a small hand-rolled HTTP client, since Web3E's own RPC methods are
 TLS-only and don't recognize Anvil's or Celo's chain IDs.
 
 ## Frontend (MiniPay Mini App)
 
-"VIA Pay" — balance, a bounded top-up (approve exactly N rides' worth, never an unlimited allowance),
-and recent fare history, built to run inside [MiniPay](https://www.opera.com/products/minipay),
-Celo's stablecoin wallet. [wagmi](https://wagmi.sh) (`injected()` connector, no RainbowKit — its
-multi-wallet modal breaks MiniPay's required zero-click auto-connect) for connection state and
-reads, plus a direct [viem](https://viem.sh) wallet client for the one fee-currency-sensitive
-transaction (see `CLAUDE.md` for why).
+"VIA Pay", built to run inside [MiniPay](https://www.opera.com/products/minipay), Celo's stablecoin
+wallet. [wagmi](https://wagmi.sh) (`injected()` connector, no RainbowKit — its multi-wallet modal
+breaks MiniPay's required zero-click auto-connect) for connection state and reads.
+
+> **Not yet updated for the VIAN token model.** The code here still reflects the earlier COPm design
+> — reading `getPaymentToken()`/`allowance()` and asking the passenger to `approve()` a bounded
+> top-up. With VIAN, the passenger never signs anything (recharges are backend-triggered, see
+> [Backend](#backend)), so this needs a real rewrite — balance in pesos read straight off VIAN, no
+> approve flow at all — before the Mini App matches what the contract actually does.
 
 ```bash
 cd frontend
@@ -181,30 +245,70 @@ Settings → enable Developer Mode → Load Test Page).
 Celo migrated to an OP Stack L2 in March 2025. **Alfajores is deprecated** — Celo Sepolia is the current
 testnet step before mainnet.
 
-| | Celo Sepolia (testnet) | Celo Mainnet |
-|---|---|---|
-| Chain ID | `11142220` | `42220` |
-| RPC | `https://forno.celo-sepolia.celo-testnet.org` | `https://forno.celo.org` |
-| Explorer | [celo-sepolia.blockscout.com](https://celo-sepolia.blockscout.com) | [celoscan.io](https://celoscan.io) |
-| Faucet | [faucet.celo.org](https://faucet.celo.org) | — |
-| Payment token | COPm `0x5F8d55c3627d2dc0a2B4afa798f877242F382F67` | COPm `0x8A567e2aE79CA692Bd748aB832081C45de4041eA` |
+|               | Celo Sepolia (testnet)                                             | Celo Mainnet                                      |
+| --------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- |
+| Chain ID      | `11142220`                                                         | `42220`                                            |
+| RPC           | `https://forno.celo-sepolia.celo-testnet.org`                      | `https://forno.celo.org`                           |
+| Explorer      | [celo-sepolia.blockscout.com](https://celo-sepolia.blockscout.com) | [celoscan.io](https://celoscan.io)                 |
+| Faucet        | [faucet.celo.org](https://faucet.celo.org)                         | —                                                   |
+| Fare token    | VIAN — deployed fresh alongside `VIA_Operator`, no fixed address   | VIAN — same                                        |
 
-> Celo Sepolia has no Mento **v3** COPm deployment, but the **v2** one is live with real liquidity;
-> `HelperConfig.s.sol` resolves the correct address automatically per network. The MiniPay Mini App
-> pays its network fee in USDm regardless of network — MiniPay's wallet only supports fee abstraction
-> for a fixed set of tokens, which doesn't include COPm (see `CLAUDE.md`).
+> There's no fixed VIAN address to list here the way COPm's used to be: it's Via's own token,
+> deployed together with `VIA_Operator` by `script/Deploy.s.sol` on whichever network you target —
+> see [Smart Contracts](#smart-contracts-foundry). The relayer and backend still pay their own
+> transaction gas in a Celo fee-currency token (USDm on both networks) via CIP-64 — that hasn't
+> changed, it just no longer has anything to do with the passenger, who never pays gas at all.
 
 ## Project Status
 
 Actively developed under Celo's Proof of Ship program. Current state, honestly:
 
-- ✅ **Smart contracts** — `VIA_Operator` (direct + EIP-712 relay fare collection), fully tested.
-- ✅ **Relayer** — functional fee-abstraction service for `collectFareWithSig`.
-- ✅ **Firmware** — validated end-to-end against a live ESP32 + Anvil (`collectFare` direct-call path).
-  Signing the EIP-712 message for the relayer path instead of a raw transaction is still open work.
-- 🚧 **Frontend** — "VIA Pay" MiniPay Mini App built and passing build/lint; not yet deployed to any
-  network or tested inside MiniPay itself. Phone-number identity (ODIS) not yet integrated.
+- ✅ **Smart contracts** — `VIAN` + `VIA_Operator` (VIAN token model: recharge, fare loans, daily
+  caps, per-cooperative registry), fully tested.
+- ✅ **Firmware** — GPS zone detection and the tap-in/tap-out state machine validated end-to-end
+  (desktop simulator + a live ESP32 against a real Celo Sepolia deploy). The fare-loan gate at
+  tap-in works both on-chain and via an on-card fallback; the fallback itself needs DESFire hardware
+  to be trustworthy, which isn't in hand yet.
+- ✅ **Relayer** — functional fee-abstraction service for `collectFareWithSig`, unaffected by the
+  token change.
+- 🚧 **Backend** — card registry, recharge (webhook + manual), and settlement calculation all built
+  and tested against a live server and real chain data. **The actual payment-collection method
+  (Wompi vs. Movii) is still being decided** — manual recharge is the real path in production use
+  for now.
+- 🚧 **Frontend** — still describes the earlier COPm/approve() design; needs a rewrite to match VIAN
+  before it's usable again. Not yet deployed to any network.
 
 ## License
 
 [MIT](LICENSE)
+
+## Open design questions
+
+Kept from earlier notes, annotated with what's since been resolved and what's still genuinely open:
+
+- ~~There must be various treasuries for different companies, right now there's only one~~ —
+  **resolved**: there's no treasury at all now. Fares are burned, not transferred; each cooperative
+  is settled off-chain in pesos, with an on-chain `busId → operatorId` registry (`setBusOperator`) as
+  the auditable link. See [Backend](#backend).
+- ~~There must be a way to keep track of fares paid, for a receipt at the end of the month~~ —
+  **resolved**: `FarePaid` events are that record; `GET /settlements/:date` aggregates them daily.
+- ~~Who is paying the network fees? User must only need one type of token~~ — **resolved**, further
+  than originally asked: the passenger doesn't pay gas *or* sign a transaction at all anymore.
+- ~~Number of fares allowed — should it add to the actual number?~~ — **resolved by replacement**:
+  there's no ride-count allowance concept anymore. Balance is in pesos, and a recharge always pays
+  down debt first, then credits the rest.
+- ~~When does fare get paid, tap-in or tap-out?~~ — **resolved**: always tap-out, once the full
+  segment is known. The allowance-gaming question under it doesn't apply anymore either.
+- **Still open** — is tap-in/tap-out per-bus workable, or does it need two validators covering both
+  ends of a trip? (See `firmware/SIMULATION.md` → known gaps.)
+- **Still open** — tap in with one method (NFC) and out with another (QR)?
+- ~~How does onramp work in MiniPay, what allies does MiniPay have in Bogotá?~~ — **superseded**: the
+  onramp-into-a-stablecoin approach itself was abandoned (see Overview) — this no longer applies to
+  the current design.
+- **Still open** — QR generation/scanning as a second tap method (GM65 barcode/QR module).
+- **Partially addressed** — offline behavior: the tap-in fare-loan check has a two-tier on-chain/
+  on-card fallback (see Firmware), but full offline batching of trips still isn't built — open trip
+  state lives in the validator's RAM and is lost on a reset.
+- **Still open** — a company/cooperative dashboard: balance visibility, real-time bus status, zone
+  price editing (`setZonePrice` already exists as the underlying primitive), adding/removing buses,
+  and who should be allowed to call `deactivateBus` — Via only, or the cooperative too?
