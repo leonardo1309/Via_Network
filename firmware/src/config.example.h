@@ -34,4 +34,14 @@ const uint32_t BUS_ID = 101;
 // sale del par origen-destino del viaje (lib/via_core/via_fare.h), asi que el `zoneId` que recibe
 // collectFare() se calcula en cada tap-out en vez de estar cableado en la configuracion.
 
+// ==========================================
+// 5. REGISTRO TARJETA -> WALLET (backend)
+// ==========================================
+// GET a CARD_REGISTRY_URL + "<UID en hex, sin separadores>" debe responder {"wallet":"0x..."}.
+// Backend todavia no implementado (ver backend/ en la raiz del repo) — mientras el placeholder
+// siga con "YOUR_", el validador salta directo al respaldo cacheado en la tarjeta (ver
+// via_card_reader_real.cpp), que hoy tampoco esta implementado (pendiente de hardware DESFire).
+const bool CARD_REGISTRY_USE_TLS = false;
+const char* CARD_REGISTRY_URL = "http://YOUR_BACKEND_HOST/cards/";
+
 #endif

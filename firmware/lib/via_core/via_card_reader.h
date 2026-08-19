@@ -14,6 +14,11 @@
  *      viaReadCardUID()    -> devuelve true cuando alguien "acerco la tarjeta"
  *      viaCardUidToHex()   -> formatea el UID para logs/pantalla
  *
+ * A esas tres se suma `viaCardUidToWallet()` (la usa via_trip.cpp para resolver a quien cobrarle) y
+ * cuatro funciones de cache (`viaCard{Read,Write}Cached{Wallet,Debt}()`, mas abajo) que usan
+ * main.cpp/sim_main.cpp como respaldo cuando no hay cobertura de red — nunca son la fuente de
+ * verdad, ver el comentario junto a su declaracion.
+ *
  * Hay dos implementaciones de estas funciones, y el compilador elige una sola segun
  * VIA_SIMULATED_CARD (ver via_hal_config.h):
  *
@@ -116,16 +121,68 @@ bool viaSimCardUid(uint8_t cardIndex, CardUid& out);
  */
 const char* viaSimCardWallet(uint8_t cardIndex);
 
+/**
+ * @brief SOLO para pruebas: fuerza el valor de deuda cacheado de una tarjeta simulada, como si
+ * hubiera venido de una consulta on-chain real. Deja probar el rechazo por deuda pendiente (ver
+ * VIA_TRIP_REASON_DEBT_PENDING) sin tener una cadena real detras.
+ * @param cardIndex Indice de la tarjeta simulada, 0..VIA_SIM_CARD_COUNT-1.
+ * @param debtCop Deuda a fijar, en pesos (0 = sin deuda).
+ */
+void viaSimSetCachedDebt(uint8_t cardIndex, uint32_t debtCop);
+
 #endif // VIA_SIMULATED_CARD
 
 /**
  * @brief Traduce un UID a la direccion de wallet del pasajero.
- * @dev Existe en ambos builds porque el flujo de cobro siempre la necesita. Hoy resuelve contra la
- * tabla de tarjetas simuladas; con hardware real hay que reemplazar su cuerpo por la consulta al
- * backend/registro on-chain — ver el TODO en via_card_reader_real.cpp.
+ * @dev Existe en ambos builds porque el flujo de cobro siempre la necesita. Simulado: resuelve
+ * contra la tabla de tarjetas de prueba. Real: consulta el backend de registro por HTTP y, si no
+ * hay cobertura, cae al respaldo de viaCardReadCachedWallet() — ver via_card_reader_real.cpp.
  * @param uid UID leido de la tarjeta.
- * @return Direccion "0x..." del pasajero, o nullptr si la tarjeta no esta registrada.
+ * @return Direccion "0x..." del pasajero, o nullptr si la tarjeta no esta registrada en ningun lado.
  */
 const char* viaCardUidToWallet(const CardUid& uid);
+
+// ============================================================================
+//  Cache en la tarjeta — respaldo SOLO para cuando no hay cobertura de red.
+// ============================================================================
+// La cadena (o el backend, para la wallet) es SIEMPRE la fuente de verdad; estas cuatro funciones
+// nunca se consultan si la consulta en linea tuvo exito. Por eso alcanza con guardar el "ultimo
+// valor conocido": si esta desactualizado o hasta si alguien lo altera fisicamente, el peor caso es
+// una decision de abordaje de mas o de menos en una zona sin señal — nunca cambia cuanto se le
+// cobra (eso sale siempre de VIA_Operator.getZonePrice), y en el siguiente tap con cobertura la
+// cadena vuelve a mandar. Ver SIMULATION.md para el estado real de esto en hardware DESFire.
+
+/**
+ * @brief Lee la wallet que quedo cacheada en la tarjeta la ultima vez que hubo cobertura.
+ * @param uid Tarjeta a consultar.
+ * @param out [out] Buffer para la direccion "0x..." (usar al menos 43 bytes).
+ * @param outLen Tamano de out.
+ * @return true si la tarjeta tenia una wallet cacheada.
+ */
+bool viaCardReadCachedWallet(const CardUid& uid, char* out, size_t outLen);
+
+/**
+ * @brief Escribe en la tarjeta la wallet recien resuelta por red, para consulta futura sin cobertura.
+ * @param uid Tarjeta a actualizar.
+ * @param wallet Direccion "0x..." a cachear.
+ * @return true si se pudo escribir.
+ */
+bool viaCardWriteCachedWallet(const CardUid& uid, const char* wallet);
+
+/**
+ * @brief Lee la deuda que quedo cacheada en la tarjeta la ultima vez que hubo cobertura.
+ * @param uid Tarjeta a consultar.
+ * @param debtCopOut [out] Deuda en pesos (0 si la ultima consulta no encontro deuda).
+ * @return true si la tarjeta tenia un valor cacheado (aunque sea 0).
+ */
+bool viaCardReadCachedDebt(const CardUid& uid, uint32_t& debtCopOut);
+
+/**
+ * @brief Escribe en la tarjeta la deuda recien consultada on-chain, para consulta futura sin cobertura.
+ * @param uid Tarjeta a actualizar.
+ * @param debtCop Deuda en pesos (0 para "sin deuda").
+ * @return true si se pudo escribir.
+ */
+bool viaCardWriteCachedDebt(const CardUid& uid, uint32_t debtCop);
 
 #endif // VIA_CARD_READER_H

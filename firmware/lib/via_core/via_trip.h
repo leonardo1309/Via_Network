@@ -46,6 +46,7 @@ enum TripRejectReason {
     VIA_TRIP_REASON_DEBOUNCE,      ///< La misma tarjeta volvio a tapear dentro de la ventana.
     VIA_TRIP_REASON_TOO_MANY_OPEN, ///< Se lleno la tabla de viajes abiertos.
     VIA_TRIP_REASON_NO_TARIFF,     ///< El par origen-destino no tiene tarifa definida.
+    VIA_TRIP_REASON_DEBT_PENDING,  ///< El pasajero ya tiene un prestamo de pasaje sin pagar.
 };
 
 /** @brief Resultado de procesar un tap. */
@@ -70,14 +71,21 @@ void viaTripReset();
  * @brief Procesa un tap: abre un viaje si la tarjeta no tenia uno, o lo cierra y calcula la tarifa.
  * @dev `nowMs` se recibe como parametro en vez de llamar a millis() adentro para que la logica sea
  * pura y se pueda probar con tiempos deterministas desde el simulador.
+ * @dev `hasPendingDebt` ya viene resuelto por quien llama (main.cpp/sim_main.cpp): este archivo
+ * sigue sin saber si ese dato vino de una consulta on-chain, de una cache en la tarjeta o de un
+ * disparador manual del simulador — la misma frontera que ya separa el UID y la zona del hardware
+ * que los produce. Solo se evalua al ABRIR un viaje (tap-in): bloquear un tap-OUT dejaria al
+ * pasajero literalmente varado adentro del bus, sin forma de bajarse.
  * @param uid UID leido (venga del PN532 o de la simulacion, da igual).
  * @param currentZone Zona tarifaria asignada al bus ahora — la mas cercana, ver viaZoneNearest.
  * VIA_ZONE_UNKNOWN solo si no hay fix GPS o la posicion cae fuera del corredor.
  * @param nowMs Marca de tiempo actual en ms.
+ * @param hasPendingDebt true si el pasajero ya tiene un prestamo de pasaje sin pagar (ver
+ * VIA_Operator.getDebt). Un tap-in con esto en true se rechaza; no afecta un tap-out.
  * @param out [out] Que paso con este tap.
  * @return true si el tap produjo un evento util (tap-in o tap-out); false si fue rechazado.
  */
-bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, TripEvent& out);
+bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, bool hasPendingDebt, TripEvent& out);
 
 /**
  * @brief Cuantos pasajeros tienen un viaje abierto (estan a bordo).

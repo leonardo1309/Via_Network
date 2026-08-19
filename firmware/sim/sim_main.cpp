@@ -173,9 +173,36 @@ bool pollCard() {
         return false;
     }
 
-    viaTripHandleTap(uid, g_currentZone, g_clockMs, g_lastEvent);
+    // El simulador de escritorio no habla con ninguna cadena: aqui la "cache" de la tarjeta simulada
+    // ES la unica fuente de deuda disponible, manipulada a mano con los comandos d1/d2/d3. En el
+    // ESP32 real esto lo resuelve checkPendingDebt() en main.cpp, consultando primero on-chain.
+    uint32_t debtCop = 0;
+    viaCardReadCachedDebt(uid, debtCop);
+    const bool hasPendingDebt = debtCop > 0;
+
+    viaTripHandleTap(uid, g_currentZone, g_clockMs, hasPendingDebt, g_lastEvent);
     printTripEvent(g_lastEvent);
     return true;
+}
+
+/**
+ * @brief Alterna la deuda simulada de una tarjeta de prueba (comandos d1/d2/d3).
+ * @param index Indice de la tarjeta simulada.
+ */
+void toggleSimDebt(uint8_t index) {
+    if (index >= VIA_SIM_CARD_COUNT) {
+        printf("  (solo hay %u tarjetas de prueba)\n", static_cast<unsigned>(VIA_SIM_CARD_COUNT));
+        return;
+    }
+    CardUid uid;
+    viaSimCardUid(index, uid);
+    uint32_t current = 0;
+    viaCardReadCachedDebt(uid, current);
+    const uint32_t next = (current > 0) ? 0 : 1000;
+    viaSimSetCachedDebt(index, next);
+    printf("  (tarjeta %u: %s)\n",
+           static_cast<unsigned>(index + 1),
+           next > 0 ? "ahora tiene un prestamo de $1000 sin pagar" : "deuda saldada");
 }
 
 /**
@@ -210,6 +237,7 @@ void printHelp() {
     printf("  n  | next        avanzar el bus al siguiente punto del recorrido\n");
     printf("  t  | tap         simular un TAP (rota entre las 3 tarjetas de prueba)\n");
     printf("  t1 | t2 | t3     simular un TAP de una tarjeta especifica\n");
+    printf("  d1 | d2 | d3     alternar deuda pendiente de esa tarjeta (prestamo sin pagar)\n");
     printf("  s  | status      ver zona actual, pasajeros a bordo y total cobrado\n");
     printf("  a  | auto        recorrer de una todo lo que falta del trayecto\n");
     printf("  r  | reset       reiniciar recorrido y viajes\n");
@@ -344,6 +372,8 @@ int runInteractive() {
                 viaSimTriggerTapForUid(index);
                 pollCard();
             }
+        } else if (strncmp(line, "d", 1) == 0 && line[1] >= '1' && line[1] <= '9' && line[2] == '\0') {
+            toggleSimDebt(static_cast<uint8_t>(line[1] - '1'));
         } else if (line[0] == '\0') {
             // Enter vacio: no hacer nada.
         } else {
@@ -633,6 +663,43 @@ void testDebounceAndMultiplePassengers() {
 }
 
 /**
+ * @brief Prueba 6: una deuda pendiente ("prestamo de un pasaje" sin pagar) bloquea el tap-in, pero
+ * nunca un tap-out — y desaparece el rechazo en cuanto la deuda se salda.
+ */
+void testPendingDebtBlocksBoarding() {
+    printf("\n[6] Deuda pendiente bloquea el tap-in, no el tap-out\n\n");
+
+    bootValidator();
+    check(driveUntilZone(2), "el bus llega a Chia");
+
+    // Sin deuda: tap-in y tap-out normales, para dejar la tarjeta libre de nuevo.
+    viaSimTriggerTapForUid(2);
+    check(pollCard(), "sin deuda, el tap-in se acepta");
+    checkEq(g_lastEvent.kind, VIA_TRIP_TAP_IN, "abrio el viaje");
+
+    check(driveUntilZone(3), "el bus llega a Cajica");
+    viaSimTriggerTapForUid(2);
+    check(pollCard(), "tap-out normal");
+    checkEq(g_lastEvent.kind, VIA_TRIP_TAP_OUT, "cerro el viaje");
+
+    // Con deuda pendiente, el tap-in se rechaza — no se sube.
+    printf("\n  Se le carga una deuda pendiente a la tarjeta 3:\n");
+    viaSimSetCachedDebt(2, 1000);
+    viaSimTriggerTapForUid(2);
+    check(pollCard(), "el lector entrega el tap (el rechazo lo decide via_trip, no el lector)");
+    checkEq(g_lastEvent.kind, VIA_TRIP_REJECTED, "el tap-in se rechaza con deuda pendiente");
+    checkEq(g_lastEvent.reason, VIA_TRIP_REASON_DEBT_PENDING, "el motivo es deuda pendiente");
+    checkEq(static_cast<long>(viaTripOpenCount()), 0, "no se abrio ningun viaje");
+
+    // Al saldarla (equivalente a una recarga), el tap-in vuelve a funcionar.
+    printf("\n  Se salda la deuda (equivalente a una recarga):\n");
+    viaSimSetCachedDebt(2, 0);
+    viaSimTriggerTapForUid(2);
+    check(pollCard(), "tras saldar la deuda, el tap se acepta de nuevo");
+    checkEq(g_lastEvent.kind, VIA_TRIP_TAP_IN, "abrio el viaje normalmente");
+}
+
+/**
  * @brief Corre todas las pruebas.
  * @return 0 si todas pasan, 1 si alguna falla.
  */
@@ -647,6 +714,7 @@ int runTests() {
     testFareTable();
     testEndToEndTrip();
     testDebounceAndMultiplePassengers();
+    testPendingDebtBlocksBoarding();
 
     printf("\n================================================================\n");
     if (g_failures == 0) {

@@ -83,7 +83,7 @@ void viaTripReset() {
     memset(g_open, 0, sizeof(g_open));
 }
 
-bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, TripEvent& out) {
+bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, bool hasPendingDebt, TripEvent& out) {
     // Sin zona no se puede ni abrir ni cerrar un viaje: el origen y el destino SON la tarifa.
     // Con la asignacion por cercania (ver viaZoneNearest) esto ya no ocurre por ir "en transito"
     // entre zonas — solo si el GPS no tiene fix o reporta una posicion fuera del corredor.
@@ -128,7 +128,13 @@ bool viaTripHandleTap(const CardUid& uid, uint8_t currentZone, uint32_t nowMs, T
         return true;
     }
 
-    // Tarjeta sin viaje abierto -> tap-in.
+    // Tarjeta sin viaje abierto -> tap-in. Se rechaza si ya tiene un prestamo sin pagar: mejor
+    // frenarlo aqui, antes de que se suba, que dejarlo abordar y descubrir en el tap-out que no
+    // hay forma de cobrarle (ya se bajo del bus para entonces).
+    if (hasPendingDebt) {
+        return reject(out, uid, VIA_TRIP_REASON_DEBT_PENDING);
+    }
+
     OpenTrip* slot = takeFreeSlot();
     if (slot == nullptr) {
         return reject(out, uid, VIA_TRIP_REASON_TOO_MANY_OPEN);
@@ -180,6 +186,8 @@ const char* viaTripReasonText(TripRejectReason reason) {
             return "demasiados viajes abiertos";
         case VIA_TRIP_REASON_NO_TARIFF:
             return "no hay tarifa definida para ese tramo";
+        case VIA_TRIP_REASON_DEBT_PENDING:
+            return "tiene un prestamo de pasaje sin pagar (recargue para volver a viajar)";
     }
     return "desconocido";
 }

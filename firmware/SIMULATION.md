@@ -12,7 +12,7 @@ Desde `firmware/sim/`:
 powershell -ExecutionPolicy Bypass -File .\build_sim.ps1 -Test
 ```
 
-Corre la prueba de extremo a extremo automática (46 verificaciones) y devuelve código de salida 0 si
+Corre la prueba de extremo a extremo automática (74 verificaciones) y devuelve código de salida 0 si
 todas pasan. Sin `-Test` abre la consola interactiva:
 
 ```bash
@@ -24,6 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\build_sim.ps1
 | `n` / `next` | Avanza el bus al siguiente punto del recorrido |
 | `t` / `tap` | Dispara un tap (rota entre las 3 tarjetas de prueba) |
 | `t1` `t2` `t3` | Dispara un tap de una tarjeta específica |
+| `d1` `d2` `d3` | Alterna deuda pendiente de esa tarjeta (ver "Identidad y deuda" más abajo) |
 | `s` / `status` | Zona actual, pasajeros a bordo, total cobrado |
 | `a` / `auto` | Recorre de una todo lo que falta |
 | `r` / `reset` | Reinicia recorrido y viajes |
@@ -149,20 +150,54 @@ build_flags = -DAPP_PROFILE_TESTNET -DVIA_SIMULATED_CARD=1  ; GPS real, tarjetas
 
 > Ojo con el cruce: el TX del módulo GPS va al **RX** del ESP32 y viceversa.
 
-### 3. Implementar el mapeo UID → wallet — `via_card_reader_real.cpp`
+### 3. Identidad y deuda: qué falta de verdad — `via_card_reader_real.cpp`
 
-**Esta es la única función con trabajo real pendiente.** Hoy `viaCardUidToWallet()` en el build real
-devuelve `nullptr`, así que el cobro se rechaza con un mensaje claro (`"tarjeta no registrada"`) en
-vez de cobrarle a una wallet equivocada.
+Dos cosas dependen de la tarjeta física: **a quién cobrarle** (`viaCardUidToWallet`) y **si ya tiene
+un préstamo de pasaje sin pagar** (gate de `hasPendingDebt` en `viaTripHandleTap`, resuelto por
+`checkPendingDebt()` en `main.cpp`). Las dos siguen el mismo patrón de dos niveles: la cadena (o un
+backend, para la wallet) es siempre la fuente de verdad; la tarjeta es **solo** un respaldo para
+cuando no hay cobertura de red.
 
-Es el mismo hueco que ya tenía el firmware anterior, donde la dirección del pasajero era una
-constante fija en el `loop()`. Las dos opciones sobre la mesa:
+**Ya implementado**, y es código de bajo riesgo por analogía directa con `rpcCall()`/`collectFare()`,
+que ya están probados en hardware real:
+- `viaCardUidToWallet()` hace un `GET` a `CARD_REGISTRY_URL` + el UID en hex y espera
+  `{"wallet":"0x..."}`. El backend en sí **todavía no existe** (ver `backend/` en la raíz del repo) —
+  mientras `CARD_REGISTRY_URL` en `config.h` siga con el placeholder `YOUR_`, esta consulta se salta
+  sola y cae directo al respaldo cacheado.
+- `checkPendingDebt()` hace un `eth_call` de solo lectura a `VIA_Operator.getDebt(address)` (no gasta
+  gas, no requiere firma) para decidir si rechazar el tap-in. Sin red, cae al mismo respaldo.
+- Las dos llamadas comparten una memoria de "último UID resuelto" (`g_lastResolvedUid` en este mismo
+  archivo) para que un mismo tap no dispare el HTTP dos veces — una la pide `main.cpp` para decidir
+  si consulta deuda, la otra la vuelve a pedir `via_trip.cpp` para armar el recibo.
 
-- consulta HTTP a un backend que mantenga el mapeo tarjeta → wallet, o
-- un `mapping` on-chain en `VIA_Operator` (uid → address) leído con `eth_call`.
+**Deliberadamente SIN implementar** — y no por falta de tiempo:
+`viaCardReadCachedWallet/WriteCachedWallet/ReadCachedDebt/WriteCachedDebt` (las cuatro funciones de
+cache en tarjeta) están declaradas en `via_card_reader.h` pero su cuerpo en el build real siempre
+devuelve `false`. Requieren **MIFARE DESFire**, no Classic: Classic cifra con Crypto1, roto hace más
+de una década (con un Proxmark3, o hasta algunas apps de celular, la llave de un sector se recupera
+en segundos). Escribir el intercambio de autenticación AES + lectura/escritura de archivo "a ciegas",
+sin una tarjeta DESFire real para probar contra ella, arriesga producir código que compila pero está
+mal — o peor, que "funciona" en apariencia sin proteger nada. Mejor un `TODO` explícito que un bug
+silencioso.
 
-En el build simulado esto ya funciona contra una tabla de 3 tarjetas de prueba
-(`via_card_reader_sim.cpp`), que sirve como referencia de la forma que tiene que tener la respuesta.
+Importante para calibrar el riesgo real de dejarlo así: la cache **nunca decide cuánto se cobra**
+(eso sale siempre de `VIA_Operator.getZonePrice`) y **nunca es la fuente de verdad** — el peor caso
+de un valor cacheado desactualizado o alterado es una decisión de abordaje de más o de menos, en una
+zona sin señal, que se autocorrige en el siguiente tap con cobertura. Por eso el sistema funciona
+igual de bien HOY sin esta cache que como funcionará el día que se implemente — el hueco real y
+serio (alguien clonando el UID de otra persona para que el cobro le caiga a la víctima) está en el
+mapeo wallet↔tarjeta, no en el valor cacheado, y por eso DESFire importa más para identidad que para
+la deuda: la autenticación real es lo que evita clonar la tarjeta en sí, mucho más que lo que evita
+falsificar un número cacheado.
+
+Sin tarjetas DESFire ni backend, el firmware sigue funcionando exactamente igual que hoy: sin
+cobertura, `viaCardUidToWallet` devuelve `nullptr` (se rechaza con `"tarjeta no registrada"`) y
+`checkPendingDebt` asume "sin deuda" (deja subir, sin negar un servicio por un dato que no se pudo
+verificar en ningún lado — nunca se pierde plata real, en el peor caso un préstamo se cobra tarde).
+
+En el build simulado, las cuatro funciones de cache SÍ están implementadas (en memoria, por tarjeta
+de prueba) — es lo que permite probar el rechazo por deuda con los comandos `d1`/`d2`/`d3` sin
+esperar a tener hardware DESFire. Ver `via_card_reader_sim.cpp`.
 
 ### 4. Tarifas on-chain — `src/VIA_Operator.sol`
 
@@ -205,7 +240,8 @@ los centros como `VIA_ZONE_GEOFENCE_RADIUS_M`.
 |---|---|---|
 | 1 | `firmware/platformio.ini` | Cambiar de env (1 línea) |
 | 2 | `lib/via_core/via_pins.h` | Verificar pines del GPS |
-| 3 | `lib/via_core/via_card_reader_real.cpp` | **Implementar `viaCardUidToWallet()`** |
+| 3a | `backend/` | Construir el endpoint de registro que `CARD_REGISTRY_URL` espera (`GET /cards/<uid>` → `{"wallet":"0x..."}`) |
+| 3b | `lib/via_core/via_card_reader_real.cpp` | **Implementar las 4 funciones de cache DESFire** (auth AES + lectura/escritura de archivo) — requiere tarjetas DESFire reales para validar |
 | 4 | `src/VIA_Operator.sol` | Ya listo en el constructor; `setZonePrice()` si el contrato ya estaba desplegado |
 | 5 | `lib/via_core/via_zones.cpp` | Ajustar coordenadas con mediciones reales |
 
@@ -216,7 +252,14 @@ números del punto 5) — esos son los que la simulación ya dejó probados.
 
 ## Huecos conocidos
 
-- **`viaCardUidToWallet()` sin implementar en el build real** (punto 3 arriba).
+- **El backend de registro tarjeta → wallet no existe todavía** (`backend/`, punto 3a arriba). Sin
+  el, `viaCardUidToWallet()` en el build real cae directo al respaldo cacheado — que tampoco existe
+  todavía (punto siguiente), así que hoy toda tarjeta se rechaza por `"tarjeta no registrada"` salvo
+  que el backend esté configurado y corriendo.
+- **La cache en tarjeta (wallet y deuda) requiere DESFire y está sin implementar a propósito**
+  (punto 3b arriba) — ver la explicación completa en la sección "Identidad y deuda" más arriba sobre
+  por qué no se escribió sin hardware real para validarla, y por qué el riesgo de dejarlo así por
+  ahora es acotado.
 - **Pines del GPS sin verificar** contra hardware (punto 2 arriba).
 - **El simulador de escritorio no envía transacciones** (no tiene con qué firmar). En cada tap-out
   imprime el `cast send` exacto que produce ese cobro on-chain, para pegarlo en la terminal. Para

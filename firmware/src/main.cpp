@@ -397,6 +397,62 @@ void collectFare(const char* userAddress, uint256_t busId, uint256_t zoneId, uin
 }
 
 /**
+ * @brief Consulta si un pasajero ya tiene un prestamo de pasaje sin pagar (VIA_Operator.getDebt),
+ * antes de dejarlo subir.
+ * @dev Dos niveles, igual que la wallet: primero on-chain (fuente de verdad, un eth_call de
+ * lectura — no gasta gas ni requiere firma); si no hay red, cae al respaldo cacheado en la
+ * tarjeta. Si NINGUNO de los dos esta disponible (sin red, y sin cache real: el cache DESFire
+ * sigue pendiente, ver via_card_reader_real.cpp), asume "sin deuda" en vez de rechazar — negar el
+ * abordaje por un dato que no se pudo verificar en ningun lado seria peor que el riesgo, ya
+ * aceptado, de un prestamo que se cobra un poco tarde. Nunca se pierde plata de verdad: el monto a
+ * cobrar sale siempre de VIA_Operator.getZonePrice, nunca de esta consulta.
+ * @param wallet Wallet del pasajero, ya resuelta por viaCardUidToWallet.
+ * @param uid Tarjeta fisica, para leer/escribir su cache.
+ * @return true si el pasajero tiene deuda pendiente y no deberia poder abordar.
+ */
+bool checkPendingDebt(const char* wallet, const CardUid& uid) {
+    Contract contract(&web3, CONTRACT_ADDRESS);
+    string user(wallet);
+    string data = contract.SetupContractData("getDebt(address)", &user);
+    if (data.rfind("0x", 0) != 0) {
+        data = "0x" + data;
+    }
+
+    const String params =
+        String("[{\"to\":\"") + CONTRACT_ADDRESS + "\",\"data\":\"" + data.c_str() + "\"},\"latest\"]";
+    String resultHex;
+
+    if (rpcCall("eth_call", params, resultHex)) {
+        bool nonZero = false;
+        for (unsigned int i = 2; i < resultHex.length(); ++i) { // i=2 salta el prefijo "0x"
+            if (resultHex[i] != '0') {
+                nonZero = true;
+                break;
+            }
+        }
+
+        // Cachear en pesos para el respaldo offline. Sin aritmetica de 256 bits: toma los ultimos
+        // 16 hex (64 bits) del resultado, que alcanzan de sobra para cualquier deuda real (acotada
+        // por la tarifa mas cara del corredor) — esto NO es un parser de uint256 general.
+        const int len = resultHex.length();
+        const String last16 = resultHex.substring(len > 16 ? len - 16 : 2);
+        const uint64_t debtWei = strtoull(last16.c_str(), nullptr, 16);
+        const uint32_t debtCop = static_cast<uint32_t>(debtWei / 1000000000000000000ULL);
+        viaCardWriteCachedDebt(uid, debtCop);
+
+        return nonZero;
+    }
+
+    Serial.println("[DEUDA] Sin red para consultar getDebt(); probando respaldo de la tarjeta.");
+    uint32_t cachedDebtCop = 0;
+    if (viaCardReadCachedDebt(uid, cachedDebtCop)) {
+        return cachedDebtCop > 0;
+    }
+
+    return false; // Ni red ni cache: ver nota arriba sobre por que esto no bloquea el abordaje.
+}
+
+/**
  * @brief Imprime por Serial el resultado de un tap y, si corresponde, dispara el cobro on-chain.
  * @param ev Evento devuelto por viaTripHandleTap().
  */
@@ -606,8 +662,15 @@ void loop(void) {
   // 3. Leer tarjeta y procesar el tap.
   CardUid uid;
   if (viaReadCardUID(uid)) {
+    // Se resuelve la wallet aqui (no solo dentro de viaTripHandleTap) porque hace falta ANTES,
+    // para decidir si consultar deuda. viaCardUidToWallet memoiza la ultima resolucion (ver
+    // via_card_reader_real.cpp) para que este y el llamado interno de viaTripHandleTap no dupliquen
+    // el HTTP al backend en el mismo tap.
+    const char* wallet = viaCardUidToWallet(uid);
+    const bool hasPendingDebt = (wallet != nullptr) ? checkPendingDebt(wallet, uid) : false;
+
     TripEvent ev;
-    viaTripHandleTap(uid, g_currentZone, millis(), ev);
+    viaTripHandleTap(uid, g_currentZone, millis(), hasPendingDebt, ev);
     handleTripEvent(ev);
   }
 }
