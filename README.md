@@ -214,11 +214,14 @@ TLS-only and don't recognize Anvil's or Celo's chain IDs.
 wallet. [wagmi](https://wagmi.sh) (`injected()` connector, no RainbowKit — its multi-wallet modal
 breaks MiniPay's required zero-click auto-connect) for connection state and reads.
 
-> **Not yet updated for the VIAN token model.** The code here still reflects the earlier COPm design
-> — reading `getPaymentToken()`/`allowance()` and asking the passenger to `approve()` a bounded
-> top-up. With VIAN, the passenger never signs anything (recharges are backend-triggered, see
-> [Backend](#backend)), so this needs a real rewrite — balance in pesos read straight off VIAN, no
-> approve flow at all — before the Mini App matches what the contract actually does.
+**Fully read-only under VIAN.** The passenger never signs anything — no `approve()`, no allowance,
+no top-up button that calls a contract. The app reads `VIA_Operator.getVianToken()` to find VIAN,
+then shows `balanceOf()` as plain pesos and `getDebt()` as a warning (balance and debt share one
+card: a positive number normally, a negative one in amber when a fare loan is pending — a passenger
+never has both at once, since a fare always burns the balance down to zero before any debt accrues).
+Recharging today is a manual bank-transfer-then-tell-Via flow (see [Backend](#backend)), so the "How
+to recharge" card just shows suggested amounts and a support link, nothing the app can trigger itself.
+The word "VIAN" — or any token name — never appears in the UI; to the passenger it's just pesos.
 
 ```bash
 cd frontend
@@ -234,7 +237,7 @@ though the underlying JS keeps running):
 
 ```bash
 npm run build && npm run start   # PORT=3001 npm run start to run alongside a dev server
-npx ngrok http 3000              # or 3001, matching whatever port start used
+npx ngrok http 3000              # or 3001, matching whatever port start used — cloudflared works too
 ```
 
 Open the ngrok HTTPS URL inside MiniPay (Settings → About → tap Version 7× to unlock Developer
@@ -261,22 +264,30 @@ testnet step before mainnet.
 
 ## Project Status
 
-Actively developed under Celo's Proof of Ship program. Current state, honestly:
+Current state, honestly:
 
 - ✅ **Smart contracts** — `VIAN` + `VIA_Operator` (VIAN token model: recharge, fare loans, daily
-  caps, per-cooperative registry), fully tested.
+  caps, per-cooperative registry), fully tested, and redeployed to Celo Sepolia with the full
+  passenger loop (recharge → fare → debt → alert threshold) verified live on-chain, not just in
+  `forge test`.
 - ✅ **Firmware** — GPS zone detection and the tap-in/tap-out state machine validated end-to-end
-  (desktop simulator + a live ESP32 against a real Celo Sepolia deploy). The fare-loan gate at
-  tap-in works both on-chain and via an on-card fallback; the fallback itself needs DESFire hardware
-  to be trustworthy, which isn't in hand yet.
+  (desktop simulator + a live ESP32 against a real Celo Sepolia deploy), in both directions of the
+  corridor. The fare-loan gate at tap-in works both on-chain and via an on-card fallback; the
+  fallback itself needs DESFire hardware to be trustworthy, which isn't in hand yet — **real ESP32
+  hardware validation of the redeployed contract specifically is still pending**, everything above
+  was proven via the desktop simulator plus real chain calls.
 - ✅ **Relayer** — functional fee-abstraction service for `collectFareWithSig`, unaffected by the
   token change.
 - 🚧 **Backend** — card registry, recharge (webhook + manual), and settlement calculation all built
-  and tested against a live server and real chain data. **The actual payment-collection method
+  and tested against a live server and real chain data, including a dedicated `RECHARGER_ROLE`
+  account kept deliberately separate from the admin key. **The actual payment-collection method
   (Wompi vs. Movii) is still being decided** — manual recharge is the real path in production use
   for now.
-- 🚧 **Frontend** — still describes the earlier COPm/approve() design; needs a rewrite to match VIAN
-  before it's usable again. Not yet deployed to any network.
+- ✅ **Frontend** — rewritten for VIAN, fully read-only, tested on a real MiniPay device against the
+  live Celo Sepolia deploy (connect, balance, debt warning, recent trips all confirmed on-screen).
+- 🔜 **Next up** — a control panel for transport cooperatives (their buses, fares, balance/pending
+  settlement). Not started; see `CLAUDE.md` → "Next up: a control panel for cooperatives" for what
+  already exists to build on and what's genuinely missing (per-cooperative auth, mainly).
 
 ## License
 
@@ -309,6 +320,8 @@ Kept from earlier notes, annotated with what's since been resolved and what's st
 - **Partially addressed** — offline behavior: the tap-in fare-loan check has a two-tier on-chain/
   on-card fallback (see Firmware), but full offline batching of trips still isn't built — open trip
   state lives in the validator's RAM and is lost on a reset.
-- **Still open** — a company/cooperative dashboard: balance visibility, real-time bus status, zone
-  price editing (`setZonePrice` already exists as the underlying primitive), adding/removing buses,
-  and who should be allowed to call `deactivateBus` — Via only, or the cooperative too?
+- **Promoted to the next planned step** (2026-08-20) — a company/cooperative dashboard: balance
+  visibility, buses, fares, and whatever else turns out necessary. `setZonePrice`/`setBusOperator`/
+  `deactivateBus` already exist as underlying primitives if it ends up doing more than just
+  displaying data; who should be allowed to call `deactivateBus` (Via only, or the cooperative too?)
+  is still genuinely open. See `CLAUDE.md` → "Next up" for what already exists to build on.
