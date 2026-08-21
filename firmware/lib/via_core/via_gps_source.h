@@ -57,6 +57,15 @@ bool viaGpsReadFix(GpsFix& out);
 bool viaSimGpsAdvance();
 
 /**
+ * @brief Retrocede el bus simulado al punto anterior del recorrido (viaje de vuelta, Tabio ->
+ * Portal Norte). Recorre el mismo arreglo ROUTE que viaSimGpsAdvance(), en sentido contrario — no
+ * hay un segundo recorrido cargado, porque la zona mas cercana (viaZoneNearest) y la tarifa por
+ * bandas (via_fare.cpp) no dependen de la direccion, solo de la posicion.
+ * @return false si el recorrido ya esta en el primer punto (Portal Norte).
+ */
+bool viaSimGpsRetreat();
+
+/**
  * @brief Reinicia el recorrido simulado al punto de partida.
  */
 void viaSimGpsReset();

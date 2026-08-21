@@ -127,6 +127,16 @@ bool viaSimGpsAdvance() {
     return true;
 }
 
+bool viaSimGpsRetreat() {
+    if (g_step == 0) {
+        return false; // Ya esta en el primer punto (Portal Norte).
+    }
+
+    --g_step;
+    g_fixPending = true;
+    return true;
+}
+
 void viaSimGpsReset() {
     g_step = 0;
     g_fixPending = true;

@@ -235,16 +235,20 @@ void printStatus() {
 void printHelp() {
     printf("\n=== COMANDOS ===\n");
     printf("  n  | next        avanzar el bus al siguiente punto del recorrido\n");
+    printf("  a  | auto        recorrer de una todo lo que falta del trayecto (hacia Tabio)\n");
+    printf("  p  | prev        retroceder el bus un punto (viaje de vuelta, hacia Portal Norte)\n");
+    printf("  b  | back        retroceder de una hasta el inicio del recorrido\n");
     printf("  t  | tap         simular un TAP (rota entre las 3 tarjetas de prueba)\n");
     printf("  t1 | t2 | t3     simular un TAP de una tarjeta especifica\n");
     printf("  d1 | d2 | d3     alternar deuda pendiente de esa tarjeta (prestamo sin pagar)\n");
     printf("  s  | status      ver zona actual, pasajeros a bordo y total cobrado\n");
-    printf("  a  | auto        recorrer de una todo lo que falta del trayecto\n");
     printf("  r  | reset       reiniciar recorrido y viajes\n");
     printf("  h  | help        esta ayuda\n");
     printf("  q  | quit        salir\n");
     printf("\n  Un mismo TAP abre el viaje la primera vez (tap-in) y lo cierra la segunda\n");
-    printf("  (tap-out), cobrando el tramo recorrido entre esas dos zonas.\n\n");
+    printf("  (tap-out), cobrando el tramo recorrido entre esas dos zonas. El viaje de\n");
+    printf("  vuelta (p/b) usa el mismo recorrido al reves: la tarifa es la misma por la\n");
+    printf("  misma cantidad de bandas, sin importar el sentido.\n\n");
 }
 
 /**
@@ -314,6 +318,21 @@ bool advance() {
     return true;
 }
 
+/**
+ * @brief Retrocede el recorrido un punto (viaje de vuelta, Tabio -> Portal Norte) y actualiza la
+ * zona. El reloj simulado SIGUE avanzando: el bus va en sentido contrario, no el tiempo.
+ * @return false si ya no queda recorrido hacia atras.
+ */
+bool retreat() {
+    if (!viaSimGpsRetreat()) {
+        printf("  (inicio del recorrido: el bus ya esta en Portal Norte)\n");
+        return false;
+    }
+    g_clockMs += 180000;
+    pollGps(true);
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 //  Modo 1: consola interactiva
 // ---------------------------------------------------------------------------
@@ -355,6 +374,12 @@ int runInteractive() {
         } else if (strcmp(line, "a") == 0 || strcmp(line, "auto") == 0) {
             while (advance()) {
                 // Recorre hasta el final, imprimiendo cada paso.
+            }
+        } else if (strcmp(line, "p") == 0 || strcmp(line, "prev") == 0) {
+            retreat();
+        } else if (strcmp(line, "b") == 0 || strcmp(line, "back") == 0) {
+            while (retreat()) {
+                // Recorre hacia atras hasta el inicio, imprimiendo cada paso.
             }
         } else if (strcmp(line, "r") == 0 || strcmp(line, "reset") == 0) {
             viaSimGpsReset();
@@ -700,6 +725,47 @@ void testPendingDebtBlocksBoarding() {
 }
 
 /**
+ * @brief Prueba 7: viaje de vuelta completo, Tabio -> Portal Norte. viaZoneNearest() no depende de
+ * la direccion del bus, asi que retroceder el mismo recorrido tiene que cobrar exactamente lo mismo
+ * que la ida por la misma cantidad de bandas — esto ya lo probaba testFareTable() a nivel de tabla,
+ * esta prueba lo ejercita a traves del flujo completo (GPS + tap-in/tap-out), no solo la funcion de
+ * precio sola.
+ */
+void testReverseTrip() {
+    printf("\n[7] VIAJE DE VUELTA: Tabio -> Portal Norte (misma tarifa que a la ida)\n\n");
+
+    bootValidator();
+    while (advance()) {
+        // Recorre hasta el final (Tabio).
+    }
+    checkEq(g_currentZone, 4, "el bus llego al final del recorrido (Tabio)");
+
+    printf("\n  >>> TAP-IN en Tabio (arranca el viaje de vuelta) <<<\n");
+    viaSimTriggerTapForUid(0);
+    check(pollCard(), "el lector entrega el tap-in de vuelta");
+    checkEq(g_lastEvent.kind, VIA_TRIP_TAP_IN, "abrio el viaje en Tabio");
+    checkEq(g_lastEvent.originZone, 4, "el origen del viaje de vuelta es Tabio");
+
+    printf("\n  ...el bus retrocede hacia Portal Norte...\n");
+    const uint32_t beforeCop = g_totalCop;
+    while (retreat()) {
+        // Recorre hacia atras hasta el inicio (Portal Norte).
+    }
+    checkEq(g_currentZone, 1, "el bus retrocedio hasta el inicio del recorrido (Portal Norte)");
+
+    printf("\n  >>> TAP-OUT en Portal Norte <<<\n");
+    viaSimTriggerTapForUid(0);
+    check(pollCard(), "el lector entrega el tap-out de vuelta");
+    checkEq(g_lastEvent.kind, VIA_TRIP_TAP_OUT, "cerro el viaje en Portal Norte");
+    checkEq(g_lastEvent.originZone, 4, "el recibo reporta origen Tabio");
+    checkEq(g_lastEvent.destinationZone, 1, "el recibo reporta destino Portal Norte");
+
+    checkEq(g_totalCop - beforeCop, 5000,
+            "se cobro $5000 (3 bandas) -- la MISMA tarifa que Portal Norte -> Tabio de ida");
+    checkEq(viaFareTariffId(4, 1), 4, "el tramo de vuelta mapea al mismo zoneId 4 on-chain");
+}
+
+/**
  * @brief Corre todas las pruebas.
  * @return 0 si todas pasan, 1 si alguna falla.
  */
@@ -715,6 +781,7 @@ int runTests() {
     testEndToEndTrip();
     testDebounceAndMultiplePassengers();
     testPendingDebtBlocksBoarding();
+    testReverseTrip();
 
     printf("\n================================================================\n");
     if (g_failures == 0) {

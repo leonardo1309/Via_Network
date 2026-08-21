@@ -12,7 +12,7 @@ Desde `firmware/sim/`:
 powershell -ExecutionPolicy Bypass -File .\build_sim.ps1 -Test
 ```
 
-Corre la prueba de extremo a extremo automática (74 verificaciones) y devuelve código de salida 0 si
+Corre la prueba de extremo a extremo automática (85 verificaciones) y devuelve código de salida 0 si
 todas pasan. Sin `-Test` abre la consola interactiva:
 
 ```bash
@@ -21,16 +21,22 @@ powershell -ExecutionPolicy Bypass -File .\build_sim.ps1
 
 | Comando | Qué hace |
 |---|---|
-| `n` / `next` | Avanza el bus al siguiente punto del recorrido |
+| `n` / `next` | Avanza el bus al siguiente punto del recorrido (hacia Tabio) |
+| `a` / `auto` | Recorre de una todo lo que falta hacia adelante |
+| `p` / `prev` | Retrocede el bus un punto (viaje de vuelta, hacia Portal Norte) |
+| `b` / `back` | Retrocede de una hasta el inicio del recorrido |
 | `t` / `tap` | Dispara un tap (rota entre las 3 tarjetas de prueba) |
 | `t1` `t2` `t3` | Dispara un tap de una tarjeta específica |
 | `d1` `d2` `d3` | Alterna deuda pendiente de esa tarjeta (ver "Identidad y deuda" más abajo) |
 | `s` / `status` | Zona actual, pasajeros a bordo, total cobrado |
-| `a` / `auto` | Recorre de una todo lo que falta |
 | `r` / `reset` | Reinicia recorrido y viajes |
 | `q` / `quit` | Salir |
 
 El primer tap de una tarjeta abre el viaje (tap-in); el segundo lo cierra (tap-out) y cobra el tramo.
+Un viaje de vuelta (`p`/`b` en vez de `n`/`a`) recorre el mismo arreglo de puntos al revés — no hay
+un segundo trayecto cargado, porque tanto la asignación de zona por cercanía (`viaZoneNearest`) como
+la tarifa por bandas (`via_fare.cpp`) no dependen de la dirección, solo de la posición. Probado en
+`testReverseTrip()`: Tabio → Portal Norte cobra los mismos $5.000 (3 bandas) que Portal Norte → Tabio.
 
 > El script busca `g++` en el PATH y si no lo encuentra usa el `cl.exe` de Visual Studio. **`pio run
 > -e native` no sirve**: el platform `native` de PlatformIO invoca `g++` a secas y no sabe usar MSVC,
