@@ -54,13 +54,15 @@ export function zoneName(zoneId: bigint): string {
   return ZONE_NAMES[zoneId.toString()] ?? `Zona ${zoneId.toString()}`;
 }
 
-// USDm — usado como feeCurrency (paga la red fee), NO como token de pasajes (ese es COPm, ver
-// VIA_Operator.getPaymentToken). Confirmado en dispositivo real: MiniPay solo procesa fee abstraction
-// para su lista "bendecida" de tokens (USDm/USDC/USDT) — pasarle COPm como feeCurrency silenciosamente
-// cae a exigir CELO nativo (que MiniPay oculta y el pasajero no tiene), aunque COPm si sea un fee
-// currency valido a nivel de protocolo Celo (registrado en FeeCurrencyDirectory). El pasajero necesita
-// entonces un poco de USDm ademas de su saldo de COPm, solo para cubrir la red fee.
-export const MINIPAY_FEE_CURRENCY =
-  process.env.NEXT_PUBLIC_CHAIN === "mainnet"
-    ? "0x765DE816845861e75A25fCA122bb6898B8B1282a"
-    : "0xdE9e4C3ce781b4bA68120d6261cbad65ce0aB00b";
+// VIAN es de circuito cerrado, 1 VIAN = 1 COP, 18 decimales fijos (ver src/VIAN.sol) — a diferencia
+// del COPm de antes, no hace falta leer decimals() de la cadena: es una constante conocida en tiempo
+// de compilacion. El pasajero nunca ve la palabra "VIAN" ni ningun nombre de token en la UI — para
+// el, todo es simplemente pesos (ver celopedia.md: nada de jerga de "Gas"/"Tokens" de cara al usuario).
+export const VIAN_DECIMALS = 18;
+
+// Montos de recarga sugeridos, en pesos. Via los acota entre 10k y 50k porque con una pasarela de
+// comision fija+porcentual una recarga mas chica pierde una fraccion absurda en la comision (ver
+// backend/src/recharge.ts, MIN_RECHARGE_COP) — no son botones que disparen una transaccion: bajo
+// VIAN el pasajero nunca firma nada, la recarga la dispara el backend tras confirmar el pago
+// (transferencia bancaria hoy, ver CLAUDE.md -> Backend).
+export const TOP_UP_SUGGESTED_COP = [10_000, 20_000, 50_000];

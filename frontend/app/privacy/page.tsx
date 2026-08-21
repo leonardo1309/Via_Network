@@ -22,22 +22,24 @@ export default function PrivacyPolicy() {
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">1. Que datos vemos</h2>
       <p>
-        VIA Pay lee directamente de la blockchain Celo: tu direccion de billetera, tu saldo del
-        token de pago, tu aprobacion vigente hacia `VIA_Operator`, y tu historial de cobros
-        (`FarePaid`). Esta informacion ya es publica en la red Celo; VIA Pay no la almacena en
-        servidores propios, solo la consulta en tiempo real para mostrartela.
+        VIA Pay lee directamente de la blockchain Celo: tu direccion de billetera, tu saldo de
+        VIAN, tu deuda pendiente si tuvieras un pasaje sin cobrar por completo, y tu historial de
+        cobros (`FarePaid`). Esta informacion ya es publica en la red Celo; VIA Pay no la almacena
+        en servidores propios, solo la consulta en tiempo real para mostrartela.
       </p>
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">2. Que no hacemos</h2>
       <p>
-        No pedimos ni almacenamos tu clave privada. No accedemos a tu billetera fuera de las
-        acciones que confirmas explicitamente dentro de MiniPay (aprobar un monto de recarga).
+        No pedimos ni almacenamos tu clave privada. La app es de solo lectura: no te pide firmar
+        ni autorizar ninguna transaccion — ni el cobro del pasaje (lo hace el validador del bus) ni
+        la recarga (la dispara Via una vez confirma tu pago).
       </p>
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">3. Terceros</h2>
       <p>
-        VIA Pay se conecta al RPC publico de Celo/Celo Sepolia para leer y enviar transacciones.
-        No compartimos datos con terceros mas alla de lo que ya es publico en la blockchain.
+        VIA Pay se conecta al RPC publico de Celo/Celo Sepolia unicamente para leer datos — la app
+        no envia ninguna transaccion. No compartimos datos con terceros mas alla de lo que ya es
+        publico en la blockchain.
       </p>
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">4. Contacto</h2>

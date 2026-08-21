@@ -22,24 +22,26 @@ export default function TermsOfService() {
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">1. Que hace VIA Pay</h2>
       <p>
-        VIA Pay te permite aprobar el uso de tu saldo en stablecoin (COPm) para que un validador
-        fisico instalado en un bus autorizado cobre el valor de tu pasaje directamente desde tu
-        billetera hacia la cuenta de la empresa de transporte, a traves del contrato inteligente
-        `VIA_Operator` en la red Celo.
+        VIA Pay te muestra tu saldo en VIAN, el vale de pasaje propio de Via Network (1 VIAN = 1
+        COP, no es una stablecoin ni es transferible a otra billetera). Un validador fisico
+        instalado en un bus autorizado descuenta el valor de tu pasaje de ese saldo a traves del
+        contrato inteligente `VIA_Operator` en la red Celo. Tu nunca firmas ni autorizas el cobro
+        desde la app: el validador lo hace directamente al bajar del bus.
       </p>
 
-      <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">2. Tu responsabilidad</h2>
+      <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">2. Recargas y prestamo de pasaje</h2>
       <p>
-        Tu eres responsable de mantener saldo suficiente y de la custodia de tu billetera. Via
-        Network nunca custodia tus fondos: el contrato transfiere directamente de tu billetera a
-        la tesoreria de la empresa de transporte en cada cobro autorizado.
+        VIAN se recarga fuera de la app: haces una transferencia y, una vez confirmado el pago,
+        Via mintea el VIAN correspondiente a tu billetera. Si un cobro supera tu saldo disponible,
+        el contrato te presta ese pasaje como deuda y bloquea un nuevo abordaje hasta que recargues
+        y la deuda quede saldada; nunca te deja varado a mitad de un viaje ya iniciado.
       </p>
 
-      <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">3. Aprobaciones acotadas</h2>
+      <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">3. Tu responsabilidad</h2>
       <p>
-        Cada recarga aprueba un monto especifico (el valor de N pasajes), nunca un monto
-        ilimitado. Puedes revisar y revocar la aprobacion en cualquier momento desde tu
-        billetera.
+        Eres responsable de la custodia de tu billetera. Via Network no puede transferir tu VIAN a
+        ninguna otra direccion ni fuera de este circuito cerrado: solo puede acreditarlo (recarga)
+        o descontarlo por un pasaje realmente abordado (cobro con validacion GPS del validador).
       </p>
 
       <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">4. Sin garantias</h2>

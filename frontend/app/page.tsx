@@ -3,14 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { encodeFunctionData, formatUnits, parseUnits } from "viem";
-import {
-  useAccount,
-  useConnect,
-  useReadContract,
-  useReadContracts,
-  usePublicClient,
-} from "wagmi";
+import { formatUnits } from "viem";
+import { useAccount, useConnect, useReadContract, useReadContracts, usePublicClient } from "wagmi";
 import {
   chain,
   operatorAddress,
@@ -18,12 +12,15 @@ import {
   DEPLOY_BLOCK,
   LOGS_CHUNK_BLOCKS,
   FARES_LOOKBACK_BLOCKS,
-  MINIPAY_FEE_CURRENCY,
+  VIAN_DECIMALS,
+  TOP_UP_SUGGESTED_COP,
   tariffLabel,
   zoneName,
 } from "@/lib/config";
-import { erc20Abi, operatorAbi } from "@/lib/abi";
-import { isMiniPay, hasInjectedProvider, getWalletClient } from "@/lib/minipay";
+import { vianAbi, operatorAbi, farePaidEvent } from "@/lib/abi";
+import { isMiniPay, hasInjectedProvider } from "@/lib/minipay";
+
+const SUPPORT_URL = "https://t.me/Le0_130";
 
 type Fare = {
   txHash: string;
@@ -36,16 +33,11 @@ type Fare = {
   timestamp: bigint;
 };
 
-// Montos de recarga en pesos. Se aprueba un monto concreto (nunca un allowance ilimitado, ver
-// CLAUDE.md) y se expresa en plata, no en "pasajes": con tarifas de 1500 a 5000 segun el tramo, un
-// contador de pasajes seria enganoso — dependeria de cual viaje haga el pasajero.
-const TOP_UP_AMOUNTS_COP = [10_000, 20_000, 50_000];
-
 const COP = new Intl.NumberFormat("es-CO");
 
-/** Formatea un monto del token (18 decimales) como pesos, sin decimales. */
-function formatCop(value: bigint, decimals: number): string {
-  return COP.format(Math.round(Number(formatUnits(value, decimals))));
+/** Formatea un monto de VIAN (18 decimales, 1 VIAN = 1 COP) como pesos, sin decimales. */
+function formatCop(value: bigint): string {
+  return COP.format(Math.round(Number(formatUnits(value, VIAN_DECIMALS))));
 }
 
 const TIME_FMT = new Intl.DateTimeFormat("es-CO", { hour: "2-digit", minute: "2-digit" });
@@ -104,8 +96,6 @@ export default function Home() {
   const [providerCheckAttempts, setProviderCheckAttempts] = useState(0);
   const [fares, setFares] = useState<Fare[]>([]);
   const [addressCopied, setAddressCopied] = useState(false);
-  const [pendingAmount, setPendingAmount] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // --- Conexion: auto-connect dentro de MiniPay, boton explicito fuera de ella (zero-click connect). ---
   // Algunos wallets (MiniPay incluido) inyectan window.ethereum despues del primer render, no antes —
@@ -130,35 +120,28 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [providerCheckAttempts]);
 
-  // --- Datos on-chain: token de pago, saldo, aprobacion, precio de zona (via wagmi). ---
-  const { data: tokenAddress } = useReadContract({
+  // --- Datos on-chain: direccion de VIAN, saldo, deuda pendiente (via wagmi). ---
+  const { data: vianAddress } = useReadContract({
     address: operatorAddress,
     abi: operatorAbi,
-    functionName: "getPaymentToken",
+    functionName: "getVianToken",
   });
 
-  const { data: tokenData, refetch: refetchTokenData } = useReadContracts({
+  const { data: accountData } = useReadContracts({
     allowFailure: false,
     contracts:
-      address && tokenAddress
+      address && vianAddress
         ? ([
-            { address: tokenAddress, abi: erc20Abi, functionName: "symbol" },
-            { address: tokenAddress, abi: erc20Abi, functionName: "decimals" },
-            { address: tokenAddress, abi: erc20Abi, functionName: "balanceOf", args: [address] },
-            {
-              address: tokenAddress,
-              abi: erc20Abi,
-              functionName: "allowance",
-              args: [address, operatorAddress],
-            },
+            { address: vianAddress, abi: vianAbi, functionName: "balanceOf", args: [address] },
+            { address: operatorAddress, abi: operatorAbi, functionName: "getDebt", args: [address] },
           ] as const)
         : [],
     // Un validador puede cobrar un pasaje en cualquier momento fuera de la app (tap en el bus) —
-    // sin polling, el saldo/allowance quedarian obsoletos hasta que el usuario cierre y reabra.
-    query: { enabled: Boolean(address && tokenAddress), refetchInterval: 3000 },
+    // sin polling, el saldo/deuda quedarian obsoletos hasta que el usuario cierre y reabra.
+    query: { enabled: Boolean(address && vianAddress), refetchInterval: 3000 },
   });
 
-  const [symbol, decimals, balance, allowance] = tokenData ?? [];
+  const [balance, debt] = accountData ?? [];
 
   // --- Historial: eventos FarePaid del pasajero conectado. ---
   // Acumulado por hash de transaccion, para poder consultar solo los bloques nuevos en cada sondeo
@@ -200,7 +183,7 @@ export default function Home() {
         const end = start + LOGS_CHUNK_BLOCKS - 1n > head ? head : start + LOGS_CHUNK_BLOCKS - 1n;
         const logs = await publicClient.getLogs({
           address: operatorAddress,
-          event: operatorAbi[2],
+          event: farePaidEvent,
           args: { user: address },
           fromBlock: start,
           toBlock: end,
@@ -225,60 +208,18 @@ export default function Home() {
       );
     } catch {
       // Un fallo puntual del RPC no debe romper la pantalla: se reintenta en el proximo sondeo.
-      // Antes esto se tragaba el error sin try/catch y el historial quedaba vacio sin explicacion.
     }
   }, [address, publicClient]);
 
   useEffect(() => {
     void refreshFares();
 
-    // Igual que el saldo/allowance arriba: un cobro fuera de la app no dispara ningun re-render por
-    // si solo, asi que hay que re-consultar los logs periodicamente para que el historial se actualice
+    // Igual que el saldo/deuda arriba: un cobro fuera de la app no dispara ningun re-render por si
+    // solo, asi que hay que re-consultar los logs periodicamente para que el historial se actualice
     // sin que el usuario tenga que cerrar y volver a abrir la MiniApp.
     const interval = setInterval(() => void refreshFares(), 3000);
     return () => clearInterval(interval);
   }, [refreshFares]);
-
-  // --- Recarga: aprueba un monto concreto en pesos (nunca un allowance ilimitado). ---
-  async function topUp(cop: number) {
-    if (!address || !tokenAddress || decimals === undefined) return;
-    const wallet = getWalletClient();
-    if (!wallet) return;
-
-    setPendingAmount(cop);
-    setError(null);
-    try {
-      // Se aprueba el monto pedido ADEMAS de lo que ya quedaba aprobado, que es lo que espera
-      // alguien que "recarga": si no, recargar 10.000 sobre un saldo aprobado de 9.500 lo bajaria.
-      const amount = parseUnits(String(cop), decimals) + (allowance ?? 0n);
-      const data = encodeFunctionData({
-        abi: erc20Abi,
-        functionName: "approve",
-        args: [operatorAddress, amount],
-      });
-
-      // La red fee siempre se paga en USDm, no en el token de pasajes (COPm) — ver MINIPAY_FEE_CURRENCY.
-      await wallet.sendTransaction({
-        account: address,
-        to: tokenAddress,
-        data,
-        feeCurrency: MINIPAY_FEE_CURRENCY,
-      });
-
-      await Promise.all([refetchTokenData(), refreshFares()]);
-    } catch {
-      setError("La recarga no se pudo completar. Verifica que tengas saldo de USDm para la red fee.");
-    } finally {
-      setPendingAmount(null);
-    }
-  }
-
-  // Lo que el validador puede cobrar sin que el pasajero vuelva a aprobar: el menor entre lo
-  // aprobado y lo que realmente tiene. Mostrar solo el allowance seria enganoso si no hay saldo.
-  const spendable =
-    allowance !== undefined && balance !== undefined
-      ? (allowance < balance ? allowance : balance)
-      : undefined;
 
   if (!isConfigured()) {
     return (
@@ -292,6 +233,7 @@ export default function Home() {
   }
 
   const initializing = !checkedWallet || connectPending;
+  const hasDebt = debt !== undefined && debt > 0n;
 
   return (
     <div className="flex flex-col flex-1 items-center bg-zinc-50 font-sans dark:bg-black">
@@ -333,12 +275,43 @@ export default function Home() {
 
         {address && (
           <>
-            <section className="rounded-xl bg-white p-5 shadow-sm dark:bg-zinc-900">
-              <p className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Saldo</p>
-              <p className="mt-1 text-3xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                {balance !== undefined && decimals !== undefined ? formatUnits(balance, decimals) : "—"}{" "}
-                <span className="text-lg text-zinc-500 dark:text-zinc-400">{symbol}</span>
+            {/* Debt y balance nunca son positivos a la vez (VIA_Operator quema todo el saldo antes de
+                generar deuda), asi que es un solo numero: negativo y en alarma si hay deuda pendiente,
+                normal si no. */}
+            <section
+              className={
+                hasDebt
+                  ? "rounded-xl border border-amber-300 bg-amber-50 p-5 dark:border-amber-800 dark:bg-amber-950"
+                  : "rounded-xl bg-white p-5 shadow-sm dark:bg-zinc-900"
+              }
+            >
+              <p
+                className={
+                  hasDebt
+                    ? "text-xs uppercase tracking-wide text-amber-700 dark:text-amber-400"
+                    : "text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400"
+                }
+              >
+                Saldo
               </p>
+              <p
+                className={
+                  hasDebt
+                    ? "mt-1 text-3xl font-semibold tabular-nums text-amber-900 dark:text-amber-200"
+                    : "mt-1 text-3xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50"
+                }
+              >
+                {hasDebt
+                  ? `-$${formatCop(debt!)}`
+                  : balance !== undefined
+                    ? `$${formatCop(balance)}`
+                    : "—"}
+              </p>
+              {hasDebt && (
+                <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                  Tu ultimo viaje supero el saldo disponible. Recarga para poder abordar un nuevo bus.
+                </p>
+              )}
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(address).then(() => {
@@ -346,7 +319,11 @@ export default function Home() {
                     setTimeout(() => setAddressCopied(false), 2000);
                   });
                 }}
-                className="mt-3 text-xs text-zinc-400 underline decoration-dotted underline-offset-2"
+                className={
+                  hasDebt
+                    ? "mt-3 text-xs text-amber-600 underline decoration-dotted underline-offset-2 dark:text-amber-500"
+                    : "mt-3 text-xs text-zinc-400 underline decoration-dotted underline-offset-2"
+                }
               >
                 {addressCopied
                   ? "Direccion copiada"
@@ -356,35 +333,30 @@ export default function Home() {
 
             <section className="rounded-xl bg-white p-5 shadow-sm dark:bg-zinc-900">
               <p className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                Disponible para viajar
+                Como recargar
               </p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                {spendable !== undefined && decimals !== undefined
-                  ? `$${formatCop(spendable, decimals)}`
-                  : "—"}
+              <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+                Por ahora la recarga es manual: haz una transferencia y avisanos por soporte para que
+                se refleje en tu saldo.
               </p>
-              {spendable !== undefined &&
-                allowance !== undefined &&
-                balance !== undefined &&
-                decimals !== undefined &&
-                allowance < balance && (
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Tenes ${formatCop(balance, decimals)} de saldo; este es el limite que autorizaste.
-                  </p>
-                )}
               <div className="mt-4 flex gap-2">
-                {TOP_UP_AMOUNTS_COP.map((cop) => (
-                  <button
+                {TOP_UP_SUGGESTED_COP.map((cop) => (
+                  <span
                     key={cop}
-                    onClick={() => topUp(cop)}
-                    disabled={pendingAmount !== null}
-                    className="flex-1 rounded-lg bg-lime-400 py-2 text-sm font-medium text-zinc-900 disabled:opacity-50 dark:bg-lime-500"
+                    className="flex-1 rounded-lg bg-zinc-100 py-2 text-center text-sm font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                   >
-                    {pendingAmount === cop ? "…" : `+$${COP.format(cop)}`}
-                  </button>
+                    ${COP.format(cop)}
+                  </span>
                 ))}
               </div>
-              {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
+              <a
+                href={SUPPORT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-4 block rounded-lg bg-lime-400 py-2 text-center text-sm font-medium text-zinc-900 dark:bg-lime-500"
+              >
+                Contactar soporte para recargar
+              </a>
             </section>
 
             <section className="rounded-xl bg-white p-5 shadow-sm dark:bg-zinc-900">
@@ -410,9 +382,7 @@ export default function Home() {
                           </span>
                         </span>
                         <span className="shrink-0 tabular-nums text-sm font-medium text-zinc-900 dark:text-zinc-50">
-                          {decimals !== undefined
-                            ? `-$${formatCop(fare.amount, decimals)}`
-                            : fare.amount.toString()}
+                          -${formatCop(fare.amount)}
                         </span>
                       </li>
                     ))}
@@ -426,7 +396,7 @@ export default function Home() {
         <footer className="mt-auto flex flex-col items-center gap-2 pt-6 text-center text-xs text-zinc-400">
           <p>Via Network · Operado por Via Network SAS</p>
           <nav className="flex gap-3 underline-offset-2">
-            <a href="https://t.me/Le0_130" target="_blank" rel="noopener noreferrer" className="hover:underline">
+            <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer" className="hover:underline">
               Soporte
             </a>
             <Link href="/tos" className="hover:underline">
