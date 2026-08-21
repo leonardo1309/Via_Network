@@ -27,8 +27,8 @@ struct SimCard {
 
 const SimCard SIM_CARDS[VIA_SIM_CARD_COUNT] = {
     {{{0x04, 0xA2, 0xB3, 0xC1}, 4}, "0x0c3eF153D16a760e1C6a9A2c1223b0058e3332D7", "Pasajero 1"},
-    {{{0x04, 0x7D, 0x1E, 0x9F}, 4}, "0x1F2e3D4c5B6a79889A0b1C2d3E4f50617283940A", "Pasajero 2"},
-    {{{0x04, 0xC8, 0x55, 0x2B}, 4}, "0xA1b2C3d4E5f60718293A4b5C6d7E8f9001122334", "Pasajero 3"},
+    {{{0x04, 0x7D, 0x1E, 0x9F}, 4}, "0x1f2e3d4c5b6a79889a0b1c2D3e4F50617283940a", "Pasajero 2"},
+    {{{0x04, 0xC8, 0x55, 0x2B}, 4}, "0xA1b2c3D4E5f60718293A4B5C6D7E8f9001122334", "Pasajero 3"},
 };
 
 /** @brief Tap pendiente de ser consumido por viaReadCardUID(). */
